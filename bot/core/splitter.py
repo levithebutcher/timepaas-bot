@@ -1,4 +1,3 @@
-import os
 import math
 import asyncio
 import logging
@@ -31,7 +30,13 @@ async def get_video_duration(file_path: Path) -> float:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE
         )
-        stdout, _ = await proc.communicate()
+        try:
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            logger.warning(f"ffprobe duration timed out for {file_path}")
+            return 0.0
         if proc.returncode == 0:
             val = stdout.decode().strip()
             if val:
@@ -94,7 +99,12 @@ async def split_video_file(file_path: Path, target_part_size: int = SAFE_SPLIT_L
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE
         )
-        _, stderr = await proc.communicate()
+        try:
+            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=600.0)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise TimeoutError("FFmpeg segment muxer timed out after 600s")
 
         # Collect generated parts matching the pattern
         generated = natsorted(parent_dir.glob(f"{stem}.part[0-9][0-9][0-9]{ext}"), key=lambda p: p.name)
@@ -149,7 +159,13 @@ async def split_video_file(file_path: Path, target_part_size: int = SAFE_SPLIT_L
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
-            await proc.communicate()
+            try:
+                await asyncio.wait_for(proc.communicate(), timeout=300.0)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                logger.error(f"Fallback cut part {i+1} timed out for {file_path.name}")
+                continue
             if part_path.exists() and 0 < part_path.stat().st_size <= target_part_size:
                 output_parts.append(part_path)
             else:

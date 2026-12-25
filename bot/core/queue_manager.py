@@ -29,14 +29,11 @@ except ImportError:
         pass
 from bot.config import (
     MAX_CONCURRENT_TASKS,
-    MAX_USER_TASKS,
     DOWNLOAD_DIR,
-    TEMP_DIR,
-    EXTRACT_DIR,
     MAX_SPLIT_SIZE_BYTES,
     ALBUM_CONCURRENT_DOWNLOADS
 )
-from bot.core.cleaner import remove_path, async_remove_path, get_free_disk_gb
+from bot.core.cleaner import async_remove_path, get_free_disk_gb
 from bot.core.progress import (
     update_status_message,
     update_album_pipeline_dashboard,
@@ -149,7 +146,52 @@ class QueueManager:
         self.decision_futures: dict[str, asyncio.Future] = {}
         self._user_task_counts: dict[int, int] = {}
         self._active_chat_batches: dict[int, str] = {}
+        self._chat_active_album_batches: dict[int, dict[str, BatchInfo]] = {}
         self._workers: list[asyncio.Task] = []
+
+    def get_status_snapshot(self) -> list:
+        """Returns unified active DownloadTask list + active album pipeline snapshots for /status."""
+        items = [t for t in self.tasks.values() if t.status not in ("Done", "Failed", "Cancelled")]
+        for chat_map in self._chat_active_album_batches.values():
+            for b in chat_map.values():
+                live_dl = getattr(b, "_live_active_dls", None) or {}
+                if live_dl:
+                    for dl_item in live_dl.values():
+                        items.append(DownloadTask(
+                            id=b.batch_id,
+                            user_id=b.user_id,
+                            chat_id=b.chat_id,
+                            url=dl_item.get("file_name", "Album Item"),
+                            status_msg_id=b.status_msg_id,
+                            batch_id=b.batch_id,
+                            status=f"Album ({b.done_count}/{b.total_count})",
+                            file_name=dl_item.get("file_name", "Media"),
+                            current_bytes=dl_item.get("current", 0) or 0,
+                            total_bytes=dl_item.get("total", 0) or 0,
+                            speed_bps=0.0,
+                        ))
+                else:
+                    items.append(DownloadTask(
+                        id=b.batch_id,
+                        user_id=b.user_id,
+                        chat_id=b.chat_id,
+                        url=f"Album ({b.done_count}/{b.total_count} Done)",
+                        status_msg_id=b.status_msg_id,
+                        batch_id=b.batch_id,
+                        status="Album Pipeline",
+                        file_name=f"Album Pack ({b.total_count} links)",
+                        current_bytes=b.done_count,
+                        total_bytes=b.total_count,
+                    ))
+        return items
+
+    def _prune_completed_tasks(self, max_keep: int = 200):
+        """Bounds RAM growth by pruning finished task entries beyond max_keep."""
+        finished = [tid for tid, t in self.tasks.items() if t.status in ("Done", "Failed", "Cancelled")]
+        excess = len(finished) - max_keep
+        if excess > 0:
+            for tid in finished[:excess]:
+                self.tasks.pop(tid, None)
 
     async def _wait_for_active_chat_batch(self, chat_id: int, current_batch_id: str = None, cancel_event: asyncio.Event = None):
         """
@@ -240,11 +282,12 @@ class QueueManager:
         ])
 
         try:
+            await wait_for_chat_flood_cooldown(task.chat_id, min_gap=0.5)
             prompt_msg = await client.send_message(
                 chat_id=task.chat_id,
                 text=(
-                    f"📦 **Large Image Archive Detected!**\n"
-                    f"File: `{filename}` contains **{count} images**.\n\n"
+                    f"📦 <b>Large Image Archive Detected!</b>\n"
+                    f"File: <code>{html.escape(filename)}</code> contains <b>{count} images</b>.\n\n"
                     f"Kripya option choose karein ki aapko ye images kaise chahiye (60s timer):"
                 ),
                 reply_markup=keyboard
@@ -259,8 +302,9 @@ class QueueManager:
             choice = await asyncio.wait_for(fut, timeout=60.0)
         except asyncio.TimeoutError:
             try:
+                await wait_for_chat_flood_cooldown(task.chat_id, min_gap=0.35)
                 await prompt_msg.edit_text(
-                    f"⏰ **Timeout (60s):** Auto-selected **Both (ZIP + Images)** for `{filename}`."
+                    f"⏰ <b>Timeout (60s):</b> Auto-selected <b>Both (ZIP + Images)</b> for <code>{html.escape(filename)}</code>."
                 )
             except Exception:
                 pass
@@ -287,6 +331,9 @@ class QueueManager:
             if task.user_id == user_id and task.status not in ("Done", "Failed", "Cancelled"):
                 task.status = "Cancelled"
                 task.cancel_event.set()
+                fut = self.decision_futures.pop(task.id, None)
+                if fut and not fut.done():
+                    fut.cancel()
                 cancelled_count += 1
         for batch in self.batches.values():
             if batch.user_id == user_id and not batch.cancel_event.is_set():
@@ -407,7 +454,7 @@ class QueueManager:
                         client=client,
                         chat_id=task.chat_id,
                         file_path=vid,
-                        caption=f"🎬 `{vid.name}`",
+                        caption=f"🎬 <code>{html.escape(vid.name)}</code>",
                         custom_thumb=user_settings.get("custom_thumb")
                     )
                 for other_f in gallery_res["others"]:
@@ -417,7 +464,7 @@ class QueueManager:
                         client=client,
                         chat_id=task.chat_id,
                         file_path=other_f,
-                        caption=f"📎 `{other_f.name}`",
+                        caption=f"📎 <code>{html.escape(other_f.name)}</code>",
                         as_document=True
                     )
                 task.status = "Done"
@@ -468,10 +515,12 @@ class QueueManager:
                 )
 
                 if archive_result["is_encrypted"]:
+                    await wait_for_chat_flood_cooldown(task.chat_id, min_gap=0.5)
                     await client.send_message(
                         chat_id=task.chat_id,
-                        text=f"⚠️ **Note:** `{downloaded_file.name}` is password-protected. Uploading as raw archive document (Tip: append `::password` to link to auto-extract)."
+                        text=f"⚠️ <b>Note:</b> <code>{html.escape(downloaded_file.name)}</code> is password-protected. Uploading as raw archive document (Tip: append <code>::password</code> to link to auto-extract)."
                     )
+                    await async_remove_path(archive_result["extract_path"])
                 elif archive_result["success"] and (archive_result["videos"] or archive_result["images"]):
                     img_count = len(archive_result["images"])
                     choice = "images"  # default for <= 50 images
@@ -484,36 +533,40 @@ class QueueManager:
                     await self._wait_for_active_chat_batch(task.chat_id, task.batch_id, task.cancel_event)
                     task.status = "Uploading Media"
 
-                    # 1. Send raw Archive file if user chose 'zip' or 'both'
-                    if choice in ("zip", "both"):
-                        await upload_file(
-                            client=client,
-                            chat_id=task.chat_id,
-                            file_path=downloaded_file,
-                            caption=f"📦 `{downloaded_file.name}`",
-                            as_document=True
-                        )
+                    try:
+                        # 1. Send raw Archive file if user chose 'zip' or 'both'
+                        if choice in ("zip", "both"):
+                            await upload_file(
+                                client=client,
+                                chat_id=task.chat_id,
+                                file_path=downloaded_file,
+                                caption=f"📦 <code>{html.escape(downloaded_file.name)}</code>",
+                                as_document=True
+                            )
 
-                    # 2. Send Extracted Images as Albums if user chose 'images' or 'both'
-                    if choice in ("images", "both") and archive_result["images"]:
-                        await upload_photo_albums(client, task.chat_id, archive_result["images"])
+                        # 2. Send Extracted Images as Albums if user chose 'images' or 'both'
+                        if choice in ("images", "both") and archive_result["images"]:
+                            await upload_photo_albums(client, task.chat_id, archive_result["images"])
 
-                    # 3. Always send any videos found in archive
-                    for vid in archive_result["videos"]:
-                        if task.cancel_event.is_set():
-                            raise asyncio.CancelledError()
-                        await upload_file(
-                            client=client,
-                            chat_id=task.chat_id,
-                            file_path=vid,
-                            caption=f"🎥 `{vid.name}`",
-                            custom_thumb=user_settings.get("custom_thumb")
-                        )
+                        # 3. Always send any videos found in archive
+                        for vid in archive_result["videos"]:
+                            if task.cancel_event.is_set():
+                                raise asyncio.CancelledError()
+                            await upload_file(
+                                client=client,
+                                chat_id=task.chat_id,
+                                file_path=vid,
+                                caption=f"🎥 <code>{html.escape(vid.name)}</code>",
+                                custom_thumb=user_settings.get("custom_thumb")
+                            )
+                    finally:
+                        await async_remove_path(archive_result["extract_path"])
 
-                    await async_remove_path(archive_result["extract_path"])
                     task.status = "Done"
                     await self._handle_task_completion(client, task, "Done")
                     return
+                else:
+                    await async_remove_path(archive_result["extract_path"])
 
             # Step 4: Video Splitting Check (1.95 GiB standard / 3.90 GiB with Premium Hybrid User session)
             if not downloaded_file.exists():
@@ -547,7 +600,7 @@ class QueueManager:
                 task.status = "Ready for Album"
                 file_size = downloaded_file.stat().st_size if downloaded_file.exists() else 0
                 file_name = downloaded_file.name
-                caption = user_settings.get("custom_caption") or f"🎬 `{file_name}`"
+                caption = user_settings.get("custom_caption") or f"🎬 <code>{html.escape(file_name)}</code>"
                 album_dir = DOWNLOAD_DIR / f"album_{batch.batch_id}"
                 album_dir.mkdir(parents=True, exist_ok=True)
                 for part in parts_to_upload:
@@ -555,7 +608,7 @@ class QueueManager:
                     if dest_path.exists():
                         dest_path = album_dir / f"{task.id[:6]}_{part.name}"
                     if part.exists():
-                        shutil.move(str(part), str(dest_path))
+                        await asyncio.to_thread(shutil.move, str(part), str(dest_path))
                         batch.album_ready_items.append((dest_path, caption, task.status_msg_id))
                 await update_status_message(
                     client=client,
@@ -603,7 +656,7 @@ class QueueManager:
                         is_album=False
                     )
 
-                caption = user_settings.get("custom_caption") or f"🎬 `{part.name}`"
+                caption = user_settings.get("custom_caption") or f"🎬 <code>{html.escape(part.name)}</code>"
                 if (
                     part_size > MAX_SPLIT_SIZE_BYTES
                     and dump_channel
@@ -668,9 +721,9 @@ class QueueManager:
             else:
                 clear_message_tracking(task.chat_id, task.status_msg_id)
                 msg_html = (
-                    f"<blockquote>🚫 <b>Task Cancelled</b>\n🔗 <code>{task.url}</code></blockquote>"
+                    f"<blockquote>🚫 <b>Task Cancelled</b>\n🔗 <code>{html.escape(task.url)}</code></blockquote>"
                     if outcome == "Cancelled"
-                    else f"<blockquote>❌ <b>Task Failed</b>\n🔗 <code>{task.url}</code>\n<b>Reason:</b> <code>{task.error_msg}</code></blockquote>"
+                    else f"<blockquote>❌ <b>Task Failed</b>\n🔗 <code>{html.escape(task.url)}</code>\n<b>Reason:</b> <code>{html.escape(str(task.error_msg))}</code></blockquote>"
                 )
                 for attempt in range(3):
                     try:
@@ -691,6 +744,7 @@ class QueueManager:
 
         # Batch progress check
         if not batch:
+            self._prune_completed_tasks()
             return
 
         if outcome == "Done":
@@ -719,12 +773,10 @@ class QueueManager:
                 finally:
                     # Clean up album status messages and folder
                     for _, _, s_id in batch.album_ready_items:
-                        try:
-                            await client.delete_messages(chat_id=batch.chat_id, message_ids=s_id)
-                        except Exception:
-                            pass
+                        if s_id:
+                            await safe_delete_messages(client, batch.chat_id, s_id)
                     album_dir = DOWNLOAD_DIR / f"album_{batch.batch_id}"
-                    remove_path(album_dir)
+                    await async_remove_path(album_dir)
                     batch.album_ready_items.clear()
 
             # Auto-delete source link message for single/batch downloads upon 100% success
@@ -739,6 +791,7 @@ class QueueManager:
                         logger.debug(f"Could not delete user source message: {de}")
 
             await self._send_batch_summary(client, batch)
+        self._prune_completed_tasks()
 
     async def process_album_pipeline(self, client, batch: BatchInfo, urls: list[str], status_msg_id: int):
         """
@@ -759,9 +812,10 @@ class QueueManager:
         # Option B: Check if high-speed Dump Channel relay is configured
         dump_channel = await get_dump_channel()
 
-        # Track user task load
+        # Track user task load and register batch for /status snapshot visibility
         curr_load = self._user_task_counts.get(batch.user_id, 0)
         self._user_task_counts[batch.user_id] = curr_load + total_files
+        self._chat_active_album_batches.setdefault(batch.chat_id, {})[batch.batch_id] = batch
         # Note: Do not reserve chat during download phase. Multi-chunk (>10 links) albums only reserve
         # briefly during chunk delivery so downloads never block single tasks or other batches.
 
@@ -802,7 +856,7 @@ class QueueManager:
                     logger.info("Free disk < 5GB. Pausing next chunk download until current upload clears disk.")
                     await current_upload_task
                     if prev_chunk_dir:
-                        remove_path(prev_chunk_dir)
+                        await async_remove_path(prev_chunk_dir)
                         prev_chunk_dir = None
 
                 # 2. Download Chunk chunk_idx (with controlled concurrency)
@@ -810,6 +864,8 @@ class QueueManager:
                 chunk_dir.mkdir(parents=True, exist_ok=True)
                 downloaded_items = []
                 active_dls = {}
+                active_ups = {}
+                batch._live_active_dls = active_dls
                 dl_semaphore = asyncio.Semaphore(ALBUM_CONCURRENT_DOWNLOADS)
                 dl_lock = asyncio.Lock()
 
@@ -954,9 +1010,9 @@ class QueueManager:
 
                             custom_cap = user_settings.get("custom_caption")
                             if custom_cap:
-                                part_caption = f"🎬 `{badge}` {custom_cap}"
+                                part_caption = f"🎬 <code>{html.escape(badge)}</code> {custom_cap}"
                             else:
-                                part_caption = f"🎬 `{badge}` `{sub_part.name}`"
+                                part_caption = f"🎬 <code>{html.escape(badge)}</code> <code>{html.escape(sub_part.name)}</code>"
 
                             # Option B (Dump Relay Mode): Upload immediately and clear local disk
                             if dump_channel:
@@ -972,7 +1028,7 @@ class QueueManager:
                                         if elapsed > 0 and curr > 0:
                                             sp = curr / elapsed
                                             sp_str = f"{format_size(int(sp))}/s"
-                                        current_up_info = {
+                                        up_entry = {
                                             "file_name": sub_part.name,
                                             "current": curr,
                                             "total": tot,
@@ -981,6 +1037,8 @@ class QueueManager:
                                             "count": len(chunk_urls),
                                             "status": f"Relaying to Dump [{global_idx}/{total_files}]"
                                         }
+                                        active_ups[sub_part.name] = up_entry
+                                        current_up_info = next(iter(active_ups.values()), up_entry)
                                         await refresh_dashboard()
 
                                     dump_info = await upload_single_to_dump(
@@ -991,21 +1049,19 @@ class QueueManager:
                                         custom_thumb=user_settings.get("custom_thumb"),
                                         progress_callback=dump_progress
                                     )
-                                    current_up_info = None
                                     async with dl_lock:
-                                        downloaded_items.append((dump_info, part_caption, item_idx))
+                                        downloaded_items.append((dump_info, part_caption, item_idx, url))
                                 except Exception as dump_err:
-                                    current_up_info = None
                                     logger.warning(f"Dump relay failed for {sub_part.name} ({dump_err}), keeping local file...")
                                     async with dl_lock:
-                                        downloaded_items.append((sub_part, part_caption, item_idx))
+                                        downloaded_items.append((sub_part, part_caption, item_idx, url))
+                                finally:
+                                    active_ups.pop(sub_part.name, None)
+                                    current_up_info = next(iter(active_ups.values()), None)
                             else:
                                 # Option A: Keep local file for double-buffered album batching
                                 async with dl_lock:
-                                    downloaded_items.append((sub_part, part_caption, item_idx))
-
-                        async with dl_lock:
-                            batch.done_count += 1
+                                    downloaded_items.append((sub_part, part_caption, item_idx, url))
 
                     except asyncio.CancelledError:
                         batch.cancelled_count += 1
@@ -1034,13 +1090,13 @@ class QueueManager:
 
                 # Sort downloaded items back to exact natural sequence order
                 downloaded_items.sort(key=lambda x: x[2])
-                chunk_ready_items = [(f, cap) for f, cap, _ in downloaded_items]
+                chunk_ready_items = [(f, cap, src_url) for f, cap, _, src_url in downloaded_items]
 
                 # 3. If previous upload is still running, wait for it before launching next upload
                 if current_upload_task:
                     await current_upload_task
                     if prev_chunk_dir:
-                        remove_path(prev_chunk_dir)
+                        await async_remove_path(prev_chunk_dir)
                         prev_chunk_dir = None
 
                 # 4. Launch concurrent upload of this chunk (pipelined)
@@ -1058,6 +1114,7 @@ class QueueManager:
                             "status": "Transmitting video album to Telegram..."
                         }
                         await refresh_dashboard(force=True)
+                        chunk_unique_urls = list(dict.fromkeys(item[2] for item in items))
                         try:
                             # Partition items: Option B (server dumped dicts) and Option A (local Path files)
                             dumped_list = [item[0] for item in items if isinstance(item[0], dict)]
@@ -1081,8 +1138,12 @@ class QueueManager:
                                 )
 
                             uploaded_albums += 1
+                            batch.done_count += len(chunk_unique_urls)
                         except Exception as ex:
                             logger.error(f"Error uploading video album {alb_idx + 1}: {ex}")
+                            batch.failed_count += len(chunk_unique_urls)
+                            for u_fail in chunk_unique_urls:
+                                batch.failed_urls.append((u_fail, f"Upload failed: {ex}"))
                         finally:
                             if total_files > 10:
                                 batch.is_delivering = False
@@ -1105,6 +1166,11 @@ class QueueManager:
                     prev_chunk_dir = None
 
         finally:
+            chat_alb_map = self._chat_active_album_batches.get(batch.chat_id)
+            if chat_alb_map is not None:
+                chat_alb_map.pop(batch.batch_id, None)
+                if not chat_alb_map:
+                    self._chat_active_album_batches.pop(batch.chat_id, None)
             # Release chat-level active batch reservation and reset delivery status
             if self._active_chat_batches.get(batch.chat_id) == batch.batch_id:
                 self._active_chat_batches.pop(batch.chat_id, None)

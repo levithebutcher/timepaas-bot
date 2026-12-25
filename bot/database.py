@@ -1,11 +1,20 @@
+from contextlib import asynccontextmanager
 import aiosqlite
-from pathlib import Path
 from bot.config import DATABASE_PATH, DUMP_CHANNEL_ID
 
 
+@asynccontextmanager
+async def _connect_db():
+    async with aiosqlite.connect(DATABASE_PATH, timeout=15.0) as db:
+        await db.execute("PRAGMA busy_timeout=15000")
+        yield db
+
+
 async def init_db():
-    """Initialize database tables for user settings and task tracking."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    """Initialize database tables for user and bot settings with WAL mode for concurrency."""
+    async with aiosqlite.connect(DATABASE_PATH, timeout=15.0) as db:
+        await db.execute("PRAGMA journal_mode=WAL")
+        await db.execute("PRAGMA busy_timeout=15000")
         await db.execute("""
             CREATE TABLE IF NOT EXISTS user_settings (
                 user_id INTEGER PRIMARY KEY,
@@ -26,23 +35,12 @@ async def init_db():
                 value TEXT
             )
         """)
-        await db.execute("""
-            CREATE TABLE IF NOT EXISTS task_history (
-                task_id TEXT PRIMARY KEY,
-                user_id INTEGER,
-                url TEXT,
-                status TEXT,
-                file_name TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                completed_at TIMESTAMP
-            )
-        """)
         await db.commit()
 
 
 async def get_user_settings(user_id: int):
     """Retrieve settings for a user."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with _connect_db() as db:
         async with db.execute(
             "SELECT custom_thumb, custom_caption, auto_extract_zip, auto_delete_link FROM user_settings WHERE user_id = ?",
             (user_id,)
@@ -65,7 +63,7 @@ async def get_user_settings(user_id: int):
 
 async def set_user_auto_delete_link(user_id: int, enabled: bool):
     """Update or toggle user auto-delete link setting."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with _connect_db() as db:
         await db.execute("""
             INSERT INTO user_settings (user_id, auto_delete_link)
             VALUES (?, ?)
@@ -76,7 +74,7 @@ async def set_user_auto_delete_link(user_id: int, enabled: bool):
 
 async def set_user_thumb(user_id: int, thumb_path: str):
     """Update or insert user custom thumbnail path."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with _connect_db() as db:
         await db.execute("""
             INSERT INTO user_settings (user_id, custom_thumb)
             VALUES (?, ?)
@@ -87,7 +85,7 @@ async def set_user_thumb(user_id: int, thumb_path: str):
 
 async def clear_user_thumb(user_id: int):
     """Clear custom thumbnail for user."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with _connect_db() as db:
         await db.execute(
             "UPDATE user_settings SET custom_thumb = NULL WHERE user_id = ?",
             (user_id,)
@@ -97,7 +95,7 @@ async def clear_user_thumb(user_id: int):
 
 async def set_user_caption(user_id: int, caption_template: str):
     """Set custom caption template for user."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with _connect_db() as db:
         await db.execute("""
             INSERT INTO user_settings (user_id, custom_caption)
             VALUES (?, ?)
@@ -109,7 +107,7 @@ async def set_user_caption(user_id: int, caption_template: str):
 async def get_dump_channel() -> int | str | None:
     """Retrieves dump channel ID from database, falling back to DUMP_CHANNEL_ID config."""
     try:
-        async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with _connect_db() as db:
             async with db.execute("SELECT value FROM bot_settings WHERE key = 'dump_channel_id'") as cursor:
                 row = await cursor.fetchone()
                 if row:
@@ -127,7 +125,7 @@ async def get_dump_channel() -> int | str | None:
 
 async def set_dump_channel(channel_id: int | str | None):
     """Updates or clears the dump channel ID in the database."""
-    async with aiosqlite.connect(DATABASE_PATH) as db:
+    async with _connect_db() as db:
         if channel_id is None:
             await db.execute("""
                 INSERT INTO bot_settings (key, value)

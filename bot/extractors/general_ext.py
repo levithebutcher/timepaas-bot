@@ -5,6 +5,8 @@ import logging
 from urllib.parse import urljoin, urlparse, parse_qs, unquote
 import aiohttp
 from bs4 import BeautifulSoup
+from bot.config import DEFAULT_USER_AGENT
+from bot.extractors.video_hosts import extract_from_video_hosts, unpack_dean_edwards, sanitize_title, get_stream_resolution_score
 
 try:
     import orjson
@@ -24,8 +26,6 @@ def make_soup(markup: str) -> BeautifulSoup:
         return BeautifulSoup(markup, "lxml")
     except Exception:
         return BeautifulSoup(markup, "html.parser")
-from bot.config import DEFAULT_USER_AGENT
-from bot.extractors.video_hosts import extract_from_video_hosts, unpack_dean_edwards, sanitize_title, get_stream_resolution_score
 
 logger = logging.getLogger(__name__)
 

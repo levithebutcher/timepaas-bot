@@ -295,25 +295,6 @@ class TestComponents(unittest.TestCase):
         self.assertIn("15.00 MB/s", edited_texts[0])
         self.assertIn("ALBUM PIPELINE", edited_texts[0])
 
-    def test_generate_smooth_bar(self):
-        from bot.core.progress import generate_smooth_bar
-        bar_0 = generate_smooth_bar(0, 100, length=10)
-        self.assertIn("0.0%", bar_0)
-        self.assertEqual(bar_0.count("░"), 10)
-
-        bar_50 = generate_smooth_bar(50, 100, length=10)
-        self.assertIn("50.0%", bar_50)
-        self.assertIn("█" * 5, bar_50)
-
-        bar_100 = generate_smooth_bar(100, 100, length=10)
-        self.assertIn("100.0%", bar_100)
-        self.assertEqual(bar_100.count("█"), 10)
-
-        # Fractional 73% should have fractional sub-block character
-        bar_73 = generate_smooth_bar(73, 100, length=10)
-        self.assertIn("73.0%", bar_73)
-        self.assertIn("█" * 7, bar_73)
-
     def test_update_status_message_blockquote_widget(self):
         import asyncio
         from bot.core.progress import update_status_message
@@ -698,7 +679,9 @@ class TestComponents(unittest.TestCase):
         message.caption = "/setthumb"
         message.reply_text = AsyncMock(return_value=reply_msg)
 
-        with patch("bot.handlers.commands.is_authorized", return_value=True), \
+        with tempfile.TemporaryDirectory() as thumb_tmp_dir, \
+             patch("bot.handlers.commands.THUMBNAIL_DIR", Path(thumb_tmp_dir)), \
+             patch("bot.handlers.commands.is_authorized", return_value=True), \
              patch("bot.handlers.commands.set_user_thumb", new_callable=AsyncMock) as mock_set_thumb:
             asyncio.run(setthumb_handler(client, message))
 

@@ -1,4 +1,3 @@
-import os
 import re
 import shutil
 import asyncio
@@ -156,7 +155,16 @@ def extract_archive(archive_path: Path, task_id: str, password: str = None) -> d
                 try:
                     tf.extractall(target_dir, filter="data")
                 except TypeError:
-                    tf.extractall(target_dir)
+                    # Safe Tar Slip check for Python < 3.12 without PEP 706 filter support
+                    base_resolved = target_dir.resolve()
+                    safe_members = []
+                    for member in tf.getmembers():
+                        if member.issym() or member.islnk():
+                            continue
+                        dest = (target_dir / member.name).resolve()
+                        if dest == base_resolved or base_resolved in dest.parents:
+                            safe_members.append(member)
+                    tf.extractall(target_dir, members=safe_members)
             result["success"] = True
 
         # 4. Generic fallback: 7z CLI first, then shutil.unpack_archive
@@ -177,6 +185,11 @@ def extract_archive(archive_path: Path, task_id: str, password: str = None) -> d
 
     except Exception as e:
         logger.error(f"Failed to extract {archive_path.name}: {e}")
+        shutil.rmtree(target_dir, ignore_errors=True)
+        return result
+
+    if not result["success"]:
+        shutil.rmtree(target_dir, ignore_errors=True)
         return result
 
     # Scan and classify all extracted files recursively in natural order
@@ -192,6 +205,9 @@ def extract_archive(archive_path: Path, task_id: str, password: str = None) -> d
             result["images"].append(item)
         else:
             result["others"].append(item)
+
+    if not result["videos"] and not result["images"] and not result["others"]:
+        shutil.rmtree(target_dir, ignore_errors=True)
 
     return result
 

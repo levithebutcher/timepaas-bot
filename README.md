@@ -1,65 +1,55 @@
-# ⚡ Timepass Multi-Link Video Downloader & Leech Bot
+# Timepass Multi-Link Video Downloader & Leech Bot
 
-An asynchronous Telegram bot built with **Pyrogram (MTProto)** that extracts direct video links from web pages, downloads them, and uploads them to Telegram (up to 2GB) with full multi-link concurrency, queue management, and ZIP archive extraction.
+An asynchronous Telegram bot built with **Kurigram (MTProto)**, **aioaria2 RPC**, **yt-dlp**, **gallery-dl**, and **Playwright** that resolves video/archive/gallery links, downloads them in parallel, and uploads them to Telegram (up to **1.95 GiB** standard, or **3.90 GiB** with an optional Premium `USER_SESSION_STRING` Hybrid Relay).
 
-Designed to run seamlessly on **Google Colab Free Tier**, **Linux/VPS**, and **Windows**.
-
----
-
-## 🌟 Key Features
-
-- **Multi-Link Ingestion:** Send up to 10 URLs in a single message (one per line) or reply to a message containing links.
-- **Smart Queue & Concurrency:** Concurrency controlled via `asyncio.Semaphore(MAX_CONCURRENT_TASKS)` (default: 3). Remaining tasks wait in queue and automatically start when a slot frees up.
-- **Sequential Link Extraction:**
-  1. `Specialized Video Hosts` (Tier-0 direct resolver for **Streamtape**, **Doodstream**, **Mixdrop**, **Streamwish**, **FileLions** with zero-config scraping + optional API key support)
-  2. `yt-dlp` (fastest & handles thousands of sites)
-  3. `BeautifulSoup4` (HTML `<video>`, `<source>`, and direct download anchors)
-  4. `Playwright` (headless Chromium network sniffer to intercept dynamic streaming URLs)
-  5. Automatic `ffmpeg` remuxing of `.m3u8` manifests into `.mp4` containers.
-- **ZIP & Archive Support:** Automatically extracts `.zip`, `.rar`, and `.7z` archives. Uploads enclosed videos as video players and photos as grouped Telegram Media Albums (10 photos per album). If an archive contains **more than 50 images**, the bot presents interactive buttons asking whether you want:
-  1. `🖼️ Images Only` (uploaded to chat in albums)
-  2. `📦 ZIP File Only` (uploaded as raw document)
-  3. `✨ Both (ZIP + Images)` (uploaded both ways)
-  Password-protected archives are safely uploaded as raw documents.
-- **2GB Uploads with Auto-Split:** Video files under 1.95 GB are uploaded directly with auto-generated thumbnails and duration. Files exceeding 1.95 GB are automatically split into parts via `ffmpeg` without re-encoding quality loss.
-- **FloodWait-Safe Live Progress:** Throttled status updates (every 5 seconds) displaying progress bar, speed, ETA, and size, with an inline **Cancel** button per task.
-- **Batch Summaries:** Sends a final summary report once all links in a batch finish (`X finished, Y failed, Z cancelled`).
+Runs smoothly on **Google Colab Free Tier**, **Linux/VPS**, and **Windows**.
 
 ---
 
-## 🤖 Bot Commands
+## Key Features
+
+- **Multi-Link & Album Ingestion:** Send single links for direct video player delivery, or multiple links together / `/album <links>` for auto-grouped Telegram Video Albums (up to 10 videos per pack, naturally sorted).
+- **Queue & Concurrency:** Bounded worker pool controlled by `MAX_CONCURRENT_TASKS` (default `8`), `ALBUM_CONCURRENT_DOWNLOADS` (default `8`), and `MAX_USER_TASKS` (default `50`).
+- **Multi-Tier Extraction Pipeline:**
+  1. URL shortener bypass (`ouo.io` / `ouo.press`)
+  2. Specialized video hosts (Streamtape, Doodstream, Mixdrop, Streamwish, FileLions, Lulu/Lplaygo, StreamFiles, Vidara, Filemoon, Voe, Mp4Upload, VidGuard, Gofile, Krakenfiles, Pixeldrain, Eporner, Livecamrips, Streamcash, Uqload, Abstream, Thotplay, X-Video.tube, Leakedzone)
+  3. Direct file/cloud hosts (Buzzheavier, MediaFire, Yandex.Disk, 1Fichier, SwissTransfer, pCloud, UploadHaven, Qiwi, TeraBox with cookies)
+  4. `yt-dlp` auto-highest-quality DASH merge
+  5. `gallery-dl` multi-image/media gallery extractor
+  6. Universal HTML5 / OpenGraph / JSON-LD / iframe / JS extractor
+  7. Playwright headless Chromium network sniffer fallback
+- **Accelerated Downloading:** Persistent `aria2c` RPC daemon (`aioaria2`, up to 16 connections/server) with Python parallel byte-range, `aiohttp`, and `curl_cffi` TLS-impersonation fallbacks.
+- **Archives & Splitting:** Extracts `.zip`, `.rar`, `.7z`, `.tar.*`, and split/password-protected archives (`7z` CLI + Python stdlib). Automatically splits videos exceeding the effective Telegram limit with FFmpeg keyframe segmenting (`-c copy`).
+- **Option B Dump Channel Relay & Hybrid 4GB:** Uploads album items directly to a configured Dump Channel and relays server-side to users with zero re-upload; automatically cleans up temporary dump messages once delivery succeeds.
+- **FloodWait Shield & Recovery Mode:** Per-chat edit pacing (`PROGRESS_UPDATE_INTERVAL`, default `4.0s`), text-diff guard, non-blocking progress skips, shared cooldowns across uploaders, escalating safety buffer, and 90-second post-release recovery slow-down mode.
+
+---
+
+## Bot Commands
 
 | Command | Description |
 | :--- | :--- |
 | `/start` | Check bot status and welcome instructions |
-| `/help` | Detailed usage guide and supported link formats |
-| `/status` | View all currently active and queued downloads |
-| `/cancelall` | Cancel all active and queued tasks for your account |
-| `/setthumb` | Reply to any image to set your custom video thumbnail |
-| `/clearthumb` | Revert to auto-generated video thumbnails |
-| `/setcaption <text>` | Set a custom caption template for uploaded files |
+| `/help` | Full command guide |
+| `/album <links>` | Force grouped Video Album mode |
+| `/status` | View active single tasks and album pipelines (paginated) |
+| `/cancelall` | Cancel all active and pending tasks/batches |
+| `/setthumb` | Reply to or send an image to save persistent custom thumbnail (`data/thumbnails/`) |
+| `/clearthumb` | Reset custom thumbnail |
+| `/setcaption <text>` | Set custom caption template |
+| `/autodelete [on/off]` | Toggle auto-deletion of user link messages after full success |
+| `/setdump <id/link>` | Configure Dump Channel (Option B Relay) |
+| `/dump` / `/getdump` | View Dump Channel status |
+| `/cleardump` | Disable Dump Channel and revert to direct pipeline |
 
 ---
 
-## 🚀 Running on Google Colab (Free Tier)
-
-A pre-filled notebook `Timepass_Bot_Colab.ipynb` is included in your local setup:
-1. Open [Google Colab](https://colab.research.google.com/).
-2. Click **Upload** and select `Timepass_Bot_Colab.ipynb`.
-3. Run the cells in order:
-   - **Cell 1:** Clones/pulls the latest commit from GitHub automatically.
-   - **Cell 2:** Installs `ffmpeg`, Python packages, and Playwright Chromium.
-   - **Cell 3:** Pre-configured credentials setup.
-   - **Cell 4:** Activates the **Dual-Layer Anti-Sleep Suite** (Browser JavaScript keep-alive + Kernel pulse thread).
-   - **Cell 5:** Starts the bot with live streaming terminal logs.
-
----
-
-## 💻 Local Setup (Windows / Linux)
+## Local Setup (Windows / Linux)
 
 ### 1. Prerequisites
-- Python 3.10+
-- `ffmpeg` and `ffprobe` installed and added to your system `PATH`.
+- Python 3.10+ (3.11–3.13 recommended for Kurigram/tgcrypto parity)
+- `ffmpeg` and `ffprobe` on `PATH`
+- Optional: `aria2c` and `7z`/`p7zip` for fastest downloads and `.rar`/`.7z`/encrypted archives
 
 ### 2. Installation
 ```bash
@@ -75,18 +65,21 @@ Copy `.env.example` to `.env` and fill in your Telegram API credentials:
 API_ID=your_api_id
 API_HASH=your_api_hash
 BOT_TOKEN=your_bot_token
-ADMIN_IDS=your_telegram_id
-MAX_CONCURRENT_TASKS=3
-MAX_USER_TASKS=10
+ADMIN_IDS=your_telegram_user_id
+DUMP_CHANNEL_ID=
+MAX_CONCURRENT_TASKS=8
+MAX_USER_TASKS=50
+PROGRESS_UPDATE_INTERVAL=4
+VERIFY_SSL=true
 ```
 
-### 4. Run the Bot
+### 4. Run
 ```bash
 python -m bot.main
 ```
 
 ---
 
-## 🔒 Security & Privacy
+## Security & Privacy
 
-This repository uses automated credential checking and strict `.gitignore` rules. Sensitive files (`.env`, session files, `.ipynb` notebooks containing user keys, and downloaded data) are strictly excluded from git tracking.
+Never commit `.env`, `*.session`, `*.db`, `data/`, or notebooks containing credentials. Run `python tests/test_credentials_leak.py` before pushing changes.

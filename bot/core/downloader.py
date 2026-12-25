@@ -3,11 +3,14 @@ import re
 import shutil
 import asyncio
 import logging
+import threading
 from pathlib import Path
 from urllib.parse import urlparse, unquote
 import aiohttp
 import aiofiles
-from bot.config import DEFAULT_USER_AGENT, ARIA2_CONNECTIONS, COOKIES_FILE
+from bot.config import DEFAULT_USER_AGENT, ARIA2_CONNECTIONS, COOKIES_FILE, VERIFY_SSL
+
+_GALLERY_CONFIG_LOCK = threading.Lock()
 from bot.core.cleaner import check_free_disk_space
 from bot.core.aria2_manager import aria2_manager
 
@@ -106,8 +109,16 @@ def _validate_downloaded_file(target_path: Path):
         prefix = b""
         try:
             with open(target_path, "rb") as check_f:
-                prefix = check_f.read(2048).lower()
+                raw_prefix = check_f.read(2048)
+                prefix = raw_prefix.lower()
         except (IOError, OSError):
+            return
+
+        # Fast-pass genuine binary media/archive magic bytes to prevent false-positive JS heuristics
+        if (
+            b"ftyp" in raw_prefix[:32]
+            or raw_prefix.startswith((b"PK\x03\x04", b"\x1aE\xdf\xa3", b"Rar!", b"7z\xbc\xaf", b"\xff\xd8\xff", b"\x89PNG", b"GIF8", b"RIFF"))
+        ):
             return
 
         # Check for HTML webpage
@@ -316,33 +327,38 @@ async def _download_parallel_range_chunks(
 
             downloaded_bytes = 0
             lock = asyncio.Lock()
+            write_lock = threading.Lock()
 
-            async def worker(start: int, end: int):
-                nonlocal downloaded_bytes
-                if cancel_event and cancel_event.is_set():
-                    raise asyncio.CancelledError()
-                h = dict(req_headers)
-                h["Range"] = f"bytes={start}-{end}"
-                async with session.get(url, headers=h) as r:
-                    if r.status not in (200, 206):
-                        raise RuntimeError(f"Unexpected status {r.status} on byte range {start}-{end}")
-                    offset = start
-                    async for chunk in r.content.iter_chunked(1024 * 1024):
-                        if cancel_event and cancel_event.is_set():
-                            raise asyncio.CancelledError()
-                        with target_path.open("r+b") as out_f:
-                            out_f.seek(offset)
-                            out_f.write(chunk)
-                        offset += len(chunk)
-                        async with lock:
-                            downloaded_bytes += len(chunk)
-                            if progress_callback:
-                                try:
-                                    await progress_callback(downloaded_bytes, total_bytes)
-                                except Exception:
-                                    pass
+            def _write_at(fh, off: int, data: bytes):
+                with write_lock:
+                    fh.seek(off)
+                    fh.write(data)
 
-            await asyncio.gather(*[worker(s, e) for s, e in ranges])
+            with target_path.open("r+b") as shared_fh:
+                async def worker(start: int, end: int):
+                    nonlocal downloaded_bytes
+                    if cancel_event and cancel_event.is_set():
+                        raise asyncio.CancelledError()
+                    h = dict(req_headers)
+                    h["Range"] = f"bytes={start}-{end}"
+                    async with session.get(url, headers=h) as r:
+                        if r.status not in (200, 206):
+                            raise RuntimeError(f"Unexpected status {r.status} on byte range {start}-{end}")
+                        offset = start
+                        async for chunk in r.content.iter_chunked(1024 * 1024):
+                            if cancel_event and cancel_event.is_set():
+                                raise asyncio.CancelledError()
+                            await asyncio.to_thread(_write_at, shared_fh, offset, chunk)
+                            offset += len(chunk)
+                            async with lock:
+                                downloaded_bytes += len(chunk)
+                                if progress_callback:
+                                    try:
+                                        await progress_callback(downloaded_bytes, total_bytes)
+                                    except Exception:
+                                        pass
+
+                await asyncio.gather(*[worker(s, e) for s, e in ranges])
             return target_path.exists() and target_path.stat().st_size == total_bytes
 
     except asyncio.CancelledError:
@@ -460,8 +476,11 @@ async def download_direct_stream(
                 async with session.get(url) as response:
                     if response.status not in (200, 206):
                         if response.status == 416:
-                            # Range not satisfiable, file might already be complete
-                            return target_path
+                            # Range not satisfiable; validate local file before treating as complete
+                            _validate_downloaded_file(target_path)
+                            if target_path.exists() and target_path.stat().st_size > 0:
+                                return target_path
+                            response.raise_for_status()
                         response.raise_for_status()
 
                     # Determine total size
@@ -650,16 +669,33 @@ async def _download_m3u8_via_curl_cffi(
                 return False
 
             lines = r.text.splitlines()
+            variants = []  # (bandwidth, url)
             sub_urls = []
+            pending_bw = None
             for line in lines:
                 line_clean = line.strip()
-                if line_clean and not line_clean.startswith("#"):
-                    sub_urls.append(urljoin(m3u8_url, line_clean))
+                if not line_clean:
+                    continue
+                if line_clean.startswith("#EXT-X-STREAM-INF"):
+                    bw_m = re.search(r"BANDWIDTH=(\d+)", line_clean)
+                    pending_bw = int(bw_m.group(1)) if bw_m else 0
+                elif line_clean.startswith("#"):
+                    continue
+                else:
+                    full_sub = urljoin(m3u8_url, line_clean)
+                    sub_urls.append(full_sub)
+                    if pending_bw is not None:
+                        variants.append((pending_bw, full_sub))
+                        pending_bw = None
 
             playlist_url = m3u8_url
             is_master = "#EXT-X-STREAM-INF" in r.text or (sub_urls and not any(line.strip().startswith("#EXTINF") for line in lines))
             if is_master and sub_urls:
-                playlist_url = sub_urls[-1]
+                if variants:
+                    variants.sort(key=lambda x: x[0], reverse=True)
+                    playlist_url = variants[0][1]
+                else:
+                    playlist_url = sub_urls[-1]
                 r = await session.get(playlist_url, headers=h, timeout=15, allow_redirects=True)
                 if r.status_code != 200:
                     return False
@@ -761,7 +797,13 @@ async def _download_m3u8_via_curl_cffi(
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE
             )
-            _, remux_err = await proc.communicate()
+            try:
+                _, remux_err = await asyncio.wait_for(proc.communicate(), timeout=300.0)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                logger.warning("FFmpeg local remux timed out after 300s")
+                return False
             if proc.returncode != 0:
                 logger.warning(
                     f"FFmpeg local remux failed (code {proc.returncode}): {remux_err.decode('utf-8', errors='ignore')[-300:]}"
@@ -774,7 +816,7 @@ async def _download_m3u8_via_curl_cffi(
         logger.debug(f"curl_cffi HLS download fallback failed: {e}")
         return False
     finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        await asyncio.to_thread(shutil.rmtree, tmp_dir, ignore_errors=True)
 
 
 async def _download_m3u8_via_ytdlp(
@@ -827,7 +869,7 @@ async def _download_m3u8_via_ytdlp(
             "no_warnings": True,
             "outtmpl": str(target_path),
             "format": "best",
-            "nocheckcertificate": True,
+            "nocheckcertificate": not VERIFY_SSL,
             "http_headers": headers or {},
             "hls_prefer_native": True,
             "impersonate": impersonate_opt,
@@ -1057,7 +1099,7 @@ async def download_ytdlp_media(
             "outtmpl": f"{out_stem}.%(ext)s",
             "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best",
             "merge_output_format": "mp4",
-            "nocheckcertificate": True,
+            "nocheckcertificate": not VERIFY_SSL,
             "geo_bypass": True,
             "http_headers": clean_headers or {"User-Agent": DEFAULT_USER_AGENT},
             "concurrent_fragment_downloads": 4,
@@ -1117,15 +1159,16 @@ async def download_gallery_dl(
         import gallery_dl.config as gdl_config
         from gallery_dl.job import DownloadJob
 
-        gdl_config.clear()
-        gdl_config.set(("extractor",), "base-directory", str(target_dir))
-        gdl_config.set(("extractor",), "directory", [""])
-        gdl_config.set(("extractor",), "filename", "{num:>03}_{filename}.{extension}")
-        if COOKIES_FILE:
-            gdl_config.set(("extractor",), "cookies", COOKIES_FILE)
+        with _GALLERY_CONFIG_LOCK:
+            gdl_config.clear()
+            gdl_config.set(("extractor",), "base-directory", str(target_dir))
+            gdl_config.set(("extractor",), "directory", [""])
+            gdl_config.set(("extractor",), "filename", "{num:>03}_{filename}.{extension}")
+            if COOKIES_FILE:
+                gdl_config.set(("extractor",), "cookies", COOKIES_FILE)
 
-        job = DownloadJob(url)
-        job.run()
+            job = DownloadJob(url)
+            job.run()
 
     async def _poll_progress():
         while True:

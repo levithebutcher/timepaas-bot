@@ -1,6 +1,6 @@
+import html
 import re
 import logging
-from pathlib import Path
 try:
     from pyrogram import Client, filters
     from pyrogram.types import Message
@@ -19,7 +19,7 @@ except ImportError:
         "command": lambda *args: _MockFilter()
     })
     Message = object
-from bot.config import ADMIN_IDS, DOWNLOAD_DIR
+from bot.config import ADMIN_IDS, THUMBNAIL_DIR
 from bot.database import (
     set_user_thumb,
     clear_user_thumb,
@@ -45,7 +45,8 @@ def is_authorized(user_id: int) -> bool:
 
 @Client.on_message(filters.command("start") & filters.private)
 async def start_handler(client: Client, message: Message):
-    if not is_authorized(message.from_user.id):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
+    if not is_authorized(user_id):
         await message.reply_text("⛔ <b>Access Denied.</b> You are not authorized to use this bot.")
         return
 
@@ -55,7 +56,7 @@ async def start_handler(client: Client, message: Message):
         "Send any video link to download and upload directly to Telegram!\n\n"
         "• <b>Single link:</b> Direct video player upload\n"
         "• <b>Multiple links:</b> Auto-grouped into video albums (up to 10 per album)\n"
-        "• <b>Fast Multi-Stream:</b> 32-split Aria2 turbo engine\n"
+        "• <b>Fast Multi-Stream:</b> 16-split Aria2 turbo engine\n"
         "• <b>Auto-Split:</b> Automatically splits videos &gt; 1.95 GB\n\n"
         "📖 <i>Send /help for full command guide</i>"
         "</blockquote>"
@@ -65,7 +66,8 @@ async def start_handler(client: Client, message: Message):
 
 @Client.on_message(filters.command("help") & filters.private)
 async def help_handler(client: Client, message: Message):
-    if not is_authorized(message.from_user.id):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
+    if not is_authorized(user_id):
         return
 
     text = (
@@ -90,10 +92,11 @@ async def help_handler(client: Client, message: Message):
 
 @Client.on_message(filters.command("status") & filters.private)
 async def status_handler(client: Client, message: Message):
-    if not is_authorized(message.from_user.id):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
+    if not is_authorized(user_id):
         return
 
-    active_tasks = [t for t in queue_manager.tasks.values() if t.status not in ("Done", "Failed", "Cancelled")]
+    active_tasks = queue_manager.get_status_snapshot()
     aria2_speed = await aria2_manager.get_global_speed()
     text, markup = render_global_status_text(active_tasks, aria2_speed_bps=aria2_speed, page=0)
     await message.reply_text(text, reply_markup=markup)
@@ -101,10 +104,11 @@ async def status_handler(client: Client, message: Message):
 
 @Client.on_message(filters.command("cancelall") & filters.private)
 async def cancelall_handler(client: Client, message: Message):
-    if not is_authorized(message.from_user.id):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
+    if not is_authorized(user_id):
         return
 
-    cancelled = queue_manager.cancel_all_for_user(message.from_user.id)
+    cancelled = queue_manager.cancel_all_for_user(user_id)
     if cancelled > 0:
         await message.reply_text(f"🛑 Cancelled {cancelled} task(s).")
     else:
@@ -113,7 +117,8 @@ async def cancelall_handler(client: Client, message: Message):
 
 @Client.on_message(filters.command("setthumb") & filters.private)
 async def setthumb_handler(client: Client, message: Message):
-    if not is_authorized(message.from_user.id):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
+    if not is_authorized(user_id):
         return
 
     replied = message.reply_to_message
@@ -124,56 +129,58 @@ async def setthumb_handler(client: Client, message: Message):
         target_msg = message
 
     if not target_msg:
-        await message.reply_text("⚠️ Please **reply to an image** or send an image with `/setthumb`.")
+        await message.reply_text("⚠️ Please <b>reply to an image</b> or send an image with <code>/setthumb</code>.")
         return
 
-    thumb_dir = DOWNLOAD_DIR / "thumbnails"
-    thumb_dir.mkdir(parents=True, exist_ok=True)
-    thumb_path = thumb_dir / f"thumb_{message.from_user.id}.jpg"
+    THUMBNAIL_DIR.mkdir(parents=True, exist_ok=True)
+    thumb_path = THUMBNAIL_DIR / f"thumb_{user_id}.jpg"
 
     msg = await message.reply_text("⏳ Saving custom thumbnail...")
     try:
         await client.download_media(target_msg, file_name=str(thumb_path))
-        await set_user_thumb(message.from_user.id, str(thumb_path))
-        await msg.edit_text("✅ **Custom thumbnail saved successfully!**")
+        await set_user_thumb(user_id, str(thumb_path))
+        await msg.edit_text("✅ <b>Custom thumbnail saved successfully!</b>")
     except Exception as e:
         logger.error(f"Failed to save thumbnail: {e}")
-        await msg.edit_text(f"❌ Failed to save thumbnail: `{e}`")
+        await msg.edit_text(f"❌ Failed to save thumbnail: <code>{html.escape(str(e))}</code>")
 
 
 @Client.on_message(filters.command("clearthumb") & filters.private)
 async def clearthumb_handler(client: Client, message: Message):
-    if not is_authorized(message.from_user.id):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
+    if not is_authorized(user_id):
         return
 
-    await clear_user_thumb(message.from_user.id)
+    await clear_user_thumb(user_id)
     await message.reply_text("🗑️ Custom thumbnail cleared. Default video thumbnails will be used.")
 
 
 @Client.on_message(filters.command("setcaption") & filters.private)
 async def setcaption_handler(client: Client, message: Message):
-    if not is_authorized(message.from_user.id):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
+    if not is_authorized(user_id):
         return
 
     raw_text = message.text or message.caption or ""
     parts = raw_text.split(maxsplit=1)
     if len(parts) < 2:
-        await message.reply_text("⚠️ Usage: `/setcaption Your Custom Caption Here`")
+        await message.reply_text("⚠️ Usage: <code>/setcaption Your Custom Caption Here</code>")
         return
 
     caption = parts[1].strip()
-    await set_user_caption(message.from_user.id, caption)
-    await message.reply_text(f"✅ **Custom caption template saved:**\n`{caption}`")
+    await set_user_caption(user_id, caption)
+    await message.reply_text(f"✅ <b>Custom caption template saved:</b>\n<code>{html.escape(caption)}</code>")
 
 
 @Client.on_message(filters.command(["autodelete", "dellink", "autodel"]) & filters.private)
 async def autodelete_handler(client: Client, message: Message):
-    if not is_authorized(message.from_user.id):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
+    if not is_authorized(user_id):
         return
 
     raw_text = message.text or message.caption or ""
     parts = raw_text.split(maxsplit=1)
-    user_settings = await get_user_settings(message.from_user.id)
+    user_settings = await get_user_settings(user_id)
     current = user_settings.get("auto_delete_link", True)
 
     if len(parts) > 1:
@@ -183,12 +190,12 @@ async def autodelete_handler(client: Client, message: Message):
         elif arg in ("off", "false", "disable", "no", "0"):
             new_val = False
         else:
-            await message.reply_text("⚠️ Usage: `/autodelete on` or `/autodelete off` or `/autodelete` (to toggle).")
+            await message.reply_text("⚠️ Usage: <code>/autodelete on</code> or <code>/autodelete off</code> or <code>/autodelete</code> (to toggle).")
             return
     else:
         new_val = not current
 
-    await set_user_auto_delete_link(message.from_user.id, new_val)
+    await set_user_auto_delete_link(user_id, new_val)
     status_str = (
         "🟢 <b>ENABLED (Default)</b>\n"
         "<i>User link messages will be automatically deleted upon successful delivery.</i>"
@@ -354,9 +361,9 @@ async def setdump_handler(client: Client, message: Message):
             await message.reply_text(
                 f"<blockquote>"
                 f"✅ <b>THIS CHANNEL IS NOW CONFIGURED AS DUMP!</b>\n\n"
-                f"• <b>Title:</b> {title}\n"
+                f"• <b>Title:</b> {html.escape(str(title))}\n"
                 f"• <b>ID:</b> <code>{message.chat.id}</code>\n"
-                f"• <b>Type:</b> {uname}\n"
+                f"• <b>Type:</b> {html.escape(uname)}\n"
                 f"• <b>Mode:</b> Server-to-Server High Speed Relay (Option B)\n\n"
                 f"<i>All video albums will now be uploaded to this channel and copied to users instantly with zero local disk bloat!</i>"
                 f"</blockquote>"
@@ -364,11 +371,12 @@ async def setdump_handler(client: Client, message: Message):
             return
         except Exception as e:
             logger.error(f"Failed to set dump channel directly from chat {message.chat.id}: {e}")
-            await message.reply_text(f"❌ Failed to configure dump: <code>{e}</code>")
+            await message.reply_text(f"❌ Failed to configure dump: <code>{html.escape(str(e))}</code>")
             return
 
     # 2. If executed in PRIVATE chat:
-    if not is_authorized(message.from_user.id):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
+    if not is_authorized(user_id):
         return
 
     raw_text = message.text or message.caption or ""
@@ -420,10 +428,10 @@ async def setdump_handler(client: Client, message: Message):
         await status_msg.edit_text(
             f"<blockquote>"
             f"✅ <b>DUMP CHANNEL CONFIGURED!</b>\n\n"
-            f"• <b>Title:</b> {title}\n"
+            f"• <b>Title:</b> {html.escape(str(title))}\n"
             f"• <b>ID:</b> <code>{chat.id}</code>\n"
-            f"• <b>Type:</b> {uname}\n"
-            f"• <b>Bot Permission:</b> {perm_info}\n"
+            f"• <b>Type:</b> {html.escape(uname)}\n"
+            f"• <b>Bot Permission:</b> {html.escape(perm_info)}\n"
             f"• <b>Active Mode:</b> Server-to-Server High Speed Relay (Option B)\n\n"
             f"<i>Video albums will now be uploaded to this channel and copied to your chat instantly with zero local disk usage!</i>"
             f"</blockquote>"
@@ -433,7 +441,7 @@ async def setdump_handler(client: Client, message: Message):
         await status_msg.edit_text(
             f"<blockquote>"
             f"❌ <b>Could Not Connect to Channel</b>\n\n"
-            f"<b>Reason:</b> <code>{e}</code>\n\n"
+            f"<b>Reason:</b> <code>{html.escape(str(e))}</code>\n\n"
             f"<b>Troubleshooting:</b>\n"
             f"1. Make sure you added the Bot to the channel/group as an <b>Administrator</b>.\n"
             f"2. Ensure the Bot has <b>'Post Messages'</b> permission enabled.\n"
@@ -444,7 +452,8 @@ async def setdump_handler(client: Client, message: Message):
 
 @Client.on_message(filters.command(["dump", "getdump"]) & filters.private)
 async def getdump_handler(client: Client, message: Message):
-    if not is_authorized(message.from_user.id):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
+    if not is_authorized(user_id):
         return
 
     dump_id = await get_dump_channel()
@@ -468,8 +477,8 @@ async def getdump_handler(client: Client, message: Message):
     await message.reply_text(
         f"<blockquote>"
         f"📢 <b>DUMP CHANNEL STATUS</b>\n\n"
-        f"• <b>Title:</b> {title}\n"
-        f"• <b>ID:</b> <code>{dump_id}</code>\n"
+        f"• <b>Title:</b> {html.escape(str(title))}\n"
+        f"• <b>ID:</b> <code>{html.escape(str(dump_id))}</code>\n"
         f"• <b>Active Mode:</b> Server-to-Server Instant Relay (Option B)\n\n"
         f"<i>Send <code>/cleardump</code> anytime to switch back to direct local pipeline.</i>"
         f"</blockquote>"
@@ -478,7 +487,8 @@ async def getdump_handler(client: Client, message: Message):
 
 @Client.on_message(filters.command("cleardump") & filters.private)
 async def cleardump_handler(client: Client, message: Message):
-    if not is_authorized(message.from_user.id):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
+    if not is_authorized(user_id):
         return
 
     await set_dump_channel(None)

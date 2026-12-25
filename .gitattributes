@@ -1,0 +1,7 @@
+# Keep Python and text files normalized to LF line endings across Windows/Linux/Colab
+*.py text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.toml text eol=lf
+.env.example text eol=lf
+.gitignore text eol=lf

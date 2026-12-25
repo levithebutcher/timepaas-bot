@@ -154,8 +154,8 @@ async def process_submitted_urls(client: Client, message: Message, target_text: 
     if available_slots <= 0:
         await safe_reply_text(
             message,
-            f"🚫 **Queue Limit Exceeded:** You already have {current_active} active or queued tasks. "
-            f"Please wait for them to finish or use `/cancelall`."
+            f"🚫 <b>Queue Limit Exceeded:</b> You already have {current_active} active or queued tasks. "
+            f"Please wait for them to finish or use <code>/cancelall</code>."
         )
         return
 
@@ -255,7 +255,7 @@ async def process_submitted_urls(client: Client, message: Message, target_text: 
 async def album_command_handler(client: Client, message: Message):
     user_id = message.from_user.id if getattr(message, "from_user", None) else message.chat.id
     if not is_authorized(user_id):
-        await message.reply_text("⛔ **Access Denied.** You are not authorized to use this bot.")
+        await message.reply_text("⛔ <b>Access Denied.</b> You are not authorized to use this bot.")
         return
 
     target_text = message.text or message.caption or ""
@@ -267,10 +267,10 @@ async def album_command_handler(client: Client, message: Message):
     raw_urls = URL_REGEX.findall(target_text)
     if not raw_urls:
         await message.reply_text(
-            "ℹ️ **Album Mode Usage:**\n\n"
+            "ℹ️ <b>Album Mode Usage:</b>\n\n"
             "Send video links along with the command:\n"
-            "`/album <url1> <url2> ...`\n\n"
-            "Or reply to a message containing links with `/album`.\n\n"
+            "<code>/album &lt;url1&gt; &lt;url2&gt; ...</code>\n\n"
+            "Or reply to a message containing links with <code>/album</code>.\n\n"
             "All downloaded videos will be uploaded together in an interactive Video Album (up to 10 videos per album)!"
         )
         return
@@ -282,7 +282,7 @@ async def album_command_handler(client: Client, message: Message):
 async def message_url_handler(client: Client, message: Message):
     user_id = message.from_user.id if getattr(message, "from_user", None) else message.chat.id
     if not is_authorized(user_id):
-        await message.reply_text("⛔ **Access Denied.** You are not authorized to use this bot.")
+        await message.reply_text("⛔ <b>Access Denied.</b> You are not authorized to use this bot.")
         return
 
     # Extract text from current message or replied message (handles both plain text & media captions)

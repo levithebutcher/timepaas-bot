@@ -1,5 +1,4 @@
 import os
-import sys
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -60,7 +59,7 @@ for candidate_cookie in [
         break
 
 # Dump Channel / Group Configuration (Option B Relay)
-raw_dump = (os.getenv("DUMP_CHANNEL_ID") or "-1003736765994").strip().strip('"\'')
+raw_dump = os.getenv("DUMP_CHANNEL_ID", "").strip().strip('"\'')
 DUMP_CHANNEL_ID = None
 if raw_dump and raw_dump.lower() not in ("none", "false", "0", "disabled"):
     try:
@@ -68,9 +67,16 @@ if raw_dump and raw_dump.lower() not in ("none", "false", "0", "disabled"):
     except ValueError:
         DUMP_CHANNEL_ID = raw_dump
 
+# SSL Verification (enabled by default; set VERIFY_SSL=false only if a CDN has broken certs)
+VERIFY_SSL = os.getenv("VERIFY_SSL", "true").strip().lower() in ("1", "true", "yes", "on")
+
 # Paths & Directories
 DOWNLOAD_DIR = ROOT_DIR / os.getenv("DOWNLOAD_DIR", "downloads")
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+DATA_DIR = ROOT_DIR / "data"
+THUMBNAIL_DIR = DATA_DIR / "thumbnails"
+THUMBNAIL_DIR.mkdir(parents=True, exist_ok=True)
 
 TEMP_DIR = ROOT_DIR / "temp"
 TEMP_DIR.mkdir(parents=True, exist_ok=True)
@@ -89,8 +95,8 @@ STREAMTAPE_LOGIN = os.getenv("STREAMTAPE_LOGIN", "").strip().strip('"\'')
 STREAMTAPE_KEY = os.getenv("STREAMTAPE_KEY", "").strip().strip('"\'')
 
 # Optional Video Host API Credentials (Lplaygo / Streamfiles)
-LPLAYGO_KEY = os.getenv("LPLAYGO_KEY", "3508922dv7twvtfbj0q2x").strip().strip('"\'')
-STREAMFILE_KEY = os.getenv("STREAMFILE_KEY", "409lf0av15iqtzjr14").strip().strip('"\'')
+LPLAYGO_KEY = os.getenv("LPLAYGO_KEY", "").strip().strip('"\'')
+STREAMFILE_KEY = os.getenv("STREAMFILE_KEY", "").strip().strip('"\'')
 
 # Headers for browser spoofing
 DEFAULT_USER_AGENT = (

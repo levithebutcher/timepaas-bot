@@ -9,13 +9,17 @@ import re
 import sys
 from pathlib import Path
 
-# Sensitive credentials that must NEVER appear in public code
-FORBIDDEN_STRINGS = [
-    "8544932366:AAGvtPGsNR3H3G3uu6t34pxH2APu6v8HUQI",
-    "6646b1e76da41504f226eec967a46b82",
-    "39a12731ca8721fce71e",
-    "O2QlmwRLO4CZJv0",
-]
+# SHA-256 digests of sensitive credentials that must NEVER appear in git-tracked code
+# (Stored as hashes so the scanner itself never leaks plaintext secrets)
+import hashlib
+
+FORBIDDEN_HASHES = {
+    "0c0f78e562a2abcca84bd813d09d875a50b74308f9db338b8ba9a1a02cbdb666",
+    "29efd0ff70c7c09e72f773940044a682acde6b8c022e7af7896ffaea77447dee",
+    "adc8cf8e7290d5d237084c67a1e3e99dec1e3f22ace52f6c23deda2d1a767b15",
+    "e48e6b75be1b064d0476893f2ef2b22cfeb1e4ae6951a6693d2dd88eb488286c",
+}
+_TOKEN_CANDIDATE_PATTERN = re.compile(r"[A-Za-z0-9_:\-]{12,}")
 
 # Regex pattern for general Telegram bot tokens (e.g. 123456789:ABCdefGhIjk...)
 BOT_TOKEN_PATTERN = re.compile(r"\b\d{8,11}:[A-Za-z0-9_-]{35}\b")
@@ -80,9 +84,9 @@ def scan_files_for_leaks():
         if path.is_dir():
             continue
         
-        # Skip git internal objects and this test file
+        # Skip git internal objects
         parts = set(path.parts)
-        if ".git" in parts or path.name == "test_credentials_leak.py":
+        if ".git" in parts or "__pycache__" in parts:
             continue
 
         # If file is ignored by .gitignore, verify it's safe from git
@@ -95,10 +99,10 @@ def scan_files_for_leaks():
         except Exception:
             continue
         
-        # Check forbidden exact strings
-        for forbidden in FORBIDDEN_STRINGS:
-            if forbidden in content:
-                violations.append((path, f"Contains forbidden private credential: {forbidden[:10]}..."))
+        # Check forbidden credential hashes (without exposing plaintext secrets)
+        for token in set(_TOKEN_CANDIDATE_PATTERN.findall(content)):
+            if hashlib.sha256(token.encode("utf-8")).hexdigest() in FORBIDDEN_HASHES:
+                violations.append((path, "Contains forbidden private credential (SHA-256 hash match)"))
 
         # Check bot token pattern
         match = BOT_TOKEN_PATTERN.search(content)

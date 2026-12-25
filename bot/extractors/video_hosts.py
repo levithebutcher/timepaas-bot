@@ -313,7 +313,7 @@ async def resolve_streamtape(url: str) -> dict:
     if STREAMTAPE_LOGIN and STREAMTAPE_KEY:
         try:
             api_ticket_url = f"https://api.strtape.tech/file/dlticket?file={file_id}&login={STREAMTAPE_LOGIN}&key={STREAMTAPE_KEY}"
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
                 async with session.get(api_ticket_url) as resp:
                     if resp.status == 200:
                         data = await resp.json()
@@ -355,6 +355,8 @@ async def resolve_streamtape(url: str) -> dict:
     for d in known_mirrors:
         if d not in candidate_domains:
             candidate_domains.append(d)
+    # Cap mirror attempts to top 3 domains to avoid blowing the 45s extraction budget
+    candidate_domains = candidate_domains[:3]
 
     headers = {
         "User-Agent": DEFAULT_USER_AGENT,
@@ -1143,10 +1145,9 @@ async def resolve_voe(url: str) -> dict:
         if not m3u8_m:
             b64_matches = re.findall(r"window\.location\.href\s*=\s*['\"](https?://[^'\"]+)['\"]", html)
             if b64_matches:
-                async with aiohttp.ClientSession(headers=headers, timeout=timeout) as session:
-                    async with session.get(b64_matches[0], allow_redirects=True) as resp2:
-                        html2 = await resp2.text()
-                        m3u8_m = re.findall(r'["\'](https?://[^"\']+\.m3u8[^"\']*)["\']', html2)
+                async with session.get(b64_matches[0], allow_redirects=True) as resp2:
+                    html2 = await resp2.text()
+                    m3u8_m = re.findall(r'["\'](https?://[^"\']+\.m3u8[^"\']*)["\']', html2)
 
         if m3u8_m:
             title_m = re.search(r'<title>(.*?)</title>', html, re.IGNORECASE)
@@ -1279,18 +1280,17 @@ async def resolve_krakenfiles(url: str) -> dict:
         token_m = re.search(r'id=[\'"]token[\'"][^>]*value=[\'"]([^\'"]+)[\'"]', html)
         if post_url_m and token_m:
             dl_post = "https:" + post_url_m.group(1) if post_url_m.group(1).startswith("//") else post_url_m.group(1)
-            async with aiohttp.ClientSession(headers=headers, timeout=timeout) as session:
-                async with session.post(dl_post, data={"token": token_m.group(1)}) as p_resp:
-                    if p_resp.status == 200:
-                        p_data = await p_resp.json()
-                        dl_url = p_data.get("url")
-                        if dl_url:
-                            return {
-                                "type": "direct",
-                                "url": dl_url,
-                                "title": "krakenfiles_video.mp4",
-                                "headers": headers
-                            }
+            async with session.post(dl_post, data={"token": token_m.group(1)}) as p_resp:
+                if p_resp.status == 200:
+                    p_data = await p_resp.json()
+                    dl_url = p_data.get("url")
+                    if dl_url:
+                        return {
+                            "type": "direct",
+                            "url": dl_url,
+                            "title": "krakenfiles_video.mp4",
+                            "headers": headers
+                        }
     except Exception as e:
         logger.debug(f"Krakenfiles extraction failed for {url}: {e}")
     return None

@@ -357,41 +357,6 @@ def format_time(seconds: float) -> str:
     return f"{m:02d}:{s:02d}"
 
 
-def generate_smooth_bar(
-    current: int,
-    total: int,
-    length: int = 10,
-    filled_char: str = "█",
-    empty_char: str = "░"
-) -> str:
-    """
-    High-Precision 8-Level Fractional Unicode Progress Bar.
-    Renders sub-block characters [░, ▏, ▎, ▍, ▌, ▋, ▊, ▉, █] for ultra-smooth 1% progression.
-    e.g. [███████▎░░] 73.2%
-    """
-    if length < 1:
-        length = 10
-
-    if not total or total <= 0:
-        return f"{empty_char * length} 0.0%"
-
-    fraction = min(max(current / total, 0.0), 1.0)
-    percent = fraction * 100
-    if fraction >= 1.0:
-        return f"{filled_char * length} 100.0%"
-
-    sub_blocks = [empty_char, "▏", "▎", "▍", "▌", "▋", "▊", "▉"]
-    total_sub_units = int(fraction * length * 8)
-    full_blocks = total_sub_units // 8
-    sub_index = total_sub_units % 8
-
-    bar = filled_char * full_blocks
-    if full_blocks < length:
-        bar += sub_blocks[sub_index]
-        bar += empty_char * (length - full_blocks - 1)
-    return f"{bar} {percent:.1f}%"
-
-
 def generate_bar(
     current: int,
     total: int,

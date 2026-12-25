@@ -1,8 +1,9 @@
 import asyncio
 import logging
+import re
 from urllib.parse import urlparse
 import yt_dlp
-from bot.config import DEFAULT_USER_AGENT, COOKIES_FILE
+from bot.config import DEFAULT_USER_AGENT, COOKIES_FILE, VERIFY_SSL
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +19,7 @@ def _ytdlp_extract_sync(url: str) -> dict:
         "simulate": True,
         "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best",
         "geo_bypass": True,
-        "nocheckcertificate": True,
+        "nocheckcertificate": not VERIFY_SSL,
         "extractor_args": {
             "youtube": {
                 "player_client": ["android", "web"]
@@ -92,10 +93,11 @@ def _ytdlp_extract_sync(url: str) -> dict:
     except Exception as e:
         err_msg = str(e)
         logger.debug(f"yt-dlp extraction failed for {url}: {err_msg}")
-        if "404" in err_msg or "not found" in err_msg.lower():
+        err_lower = err_msg.lower()
+        if re.search(r"\bhttp\s+error\s+404\b|\b404:\s*not\s+found\b", err_lower):
             return {"error": "File deleted / Not Found on host (HTTP 404)"}
-        if "522" in err_msg or "521" in err_msg or "523" in err_msg:
-            return {"error": "Host server is down / connection timed out (HTTP 522)"}
+        if re.search(r"\bhttp\s+error\s+52[123]\b", err_lower):
+            return {"error": "Host server is down / connection timed out (HTTP 52x)"}
 
     return None
 

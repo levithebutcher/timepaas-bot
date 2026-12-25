@@ -1,3 +1,4 @@
+import html
 import logging
 try:
     from pyrogram import Client
@@ -20,7 +21,7 @@ logger = logging.getLogger(__name__)
 @Client.on_callback_query()
 async def callback_handler(client: Client, callback: CallbackQuery):
     data = callback.data
-    user_id = callback.from_user.id
+    user_id = callback.from_user.id if getattr(callback, "from_user", None) else 0
 
     if not is_authorized(user_id):
         await callback.answer("⛔ Access denied.", show_alert=True)
@@ -31,7 +32,7 @@ async def callback_handler(client: Client, callback: CallbackQuery):
         page = 0
         if len(parts) >= 3 and parts[2].isdigit():
             page = int(parts[2])
-        active_tasks = [t for t in queue_manager.tasks.values() if t.status not in ("Done", "Failed", "Cancelled")]
+        active_tasks = queue_manager.get_status_snapshot()
         aria2_speed = await aria2_manager.get_global_speed()
         text, markup = render_global_status_text(active_tasks, aria2_speed_bps=aria2_speed, page=page)
         try:
@@ -66,7 +67,7 @@ async def callback_handler(client: Client, callback: CallbackQuery):
             await callback.answer("🛑 Task cancelled.", show_alert=False)
             try:
                 await callback.message.edit_text(
-                    f"🚫 **Task Cancelled by user.**\nTask ID: `{task_id[:8]}`"
+                    f"🚫 <b>Task Cancelled by user.</b>\nTask ID: <code>{html.escape(task_id[:8])}</code>"
                 )
             except Exception:
                 pass
@@ -81,7 +82,7 @@ async def callback_handler(client: Client, callback: CallbackQuery):
             await callback.answer("🛑 Album batch cancelled.", show_alert=False)
             try:
                 await callback.message.edit_text(
-                    f"🚫 **Album Batch Cancelled by user.**\nBatch ID: `{batch_id[:8]}`"
+                    f"🚫 <b>Album Batch Cancelled by user.</b>\nBatch ID: <code>{html.escape(batch_id[:8])}</code>"
                 )
             except Exception:
                 pass
@@ -106,7 +107,7 @@ async def callback_handler(client: Client, callback: CallbackQuery):
                 await callback.answer(f"Option selected: {label}")
                 try:
                     await callback.message.edit_text(
-                        f"✅ **Aapne select kiya:** {label}\nUploading shuru ho rahi hai..."
+                        f"✅ <b>Aapne select kiya:</b> {html.escape(label)}\nUploading shuru ho rahi hai..."
                     )
                 except Exception:
                     pass

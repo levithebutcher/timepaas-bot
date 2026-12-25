@@ -55,7 +55,7 @@ except ImportError:
             self.height = height
             self.supports_streaming = supports_streaming
 
-from bot.core.cleaner import remove_path, async_remove_path
+from bot.core.cleaner import async_remove_path
 from bot.core.progress import register_chat_flood_wait, wait_for_chat_flood_cooldown
 from bot.core.telegram_manager import TelegramManager
 
@@ -117,7 +117,12 @@ async def get_document_type(file_path: Path) -> tuple[bool, bool, bool]:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, _ = await proc.communicate()
+        try:
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            stdout = b""
         if proc.returncode == 0 and stdout:
             streams = fast_json_loads(stdout).get("streams") or []
             for stream in streams:
@@ -163,7 +168,13 @@ async def get_video_metadata(file_path: Path) -> tuple[int, int, int, bool]:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE
         )
-        stdout, _ = await proc.communicate()
+        try:
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            stdout = b""
+            logger.warning(f"ffprobe metadata timed out for {file_path.name}")
         if proc.returncode == 0:
             data = fast_json_loads(stdout)
             fmt = data.get("format", {})
@@ -194,7 +205,12 @@ async def get_video_metadata(file_path: Path) -> tuple[int, int, int, bool]:
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE
             )
-            _, f_stderr = await f_proc.communicate()
+            try:
+                _, f_stderr = await asyncio.wait_for(f_proc.communicate(), timeout=30.0)
+            except asyncio.TimeoutError:
+                f_proc.kill()
+                await f_proc.wait()
+                f_stderr = b""
             m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", f_stderr.decode("utf-8", errors="ignore"))
             if m:
                 h, mins, s = m.groups()
@@ -212,7 +228,7 @@ async def ensure_video_has_audio(file_path: Path) -> Path:
     Injects a silent AAC audio track without re-encoding video (-c:v copy),
     which takes < 0.5s and forces Telegram to display a full video player with scrubber.
     """
-    temp_fixed = file_path.with_name(f"fixed_{file_path.name}")
+    temp_fixed = file_path.with_name(f"fixed_{uuid.uuid4().hex[:8]}_{file_path.name}")
     cmd = [
         "ffmpeg",
         "-y",
@@ -231,7 +247,13 @@ async def ensure_video_has_audio(file_path: Path) -> Path:
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL
         )
-        await proc.communicate()
+        try:
+            await asyncio.wait_for(proc.communicate(), timeout=120.0)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            logger.warning(f"Silent audio injection timed out for {file_path.name}")
+            return file_path
         if proc.returncode == 0 and temp_fixed.exists() and temp_fixed.stat().st_size > 0:
             os.replace(temp_fixed, file_path)
             logger.info(f"Injected silent audio track into {file_path.name} to prevent GIF rendering.")
@@ -262,7 +284,13 @@ async def generate_thumbnail(file_path: Path, thumb_path: Path, duration: int = 
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL
         )
-        await proc.communicate()
+        try:
+            await asyncio.wait_for(proc.communicate(), timeout=30.0)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            logger.debug(f"Thumbnail generation timed out for {file_path.name}")
+            return None
         if thumb_path.exists() and thumb_path.stat().st_size > 0:
             return thumb_path
     except Exception as e:
@@ -600,12 +628,12 @@ async def deliver_dumped_album(
         return
 
     dump_msg_ids = [item["msg_id"] for item in dumped_items if "msg_id" in item]
+    delivered = False
 
     async with get_chat_delivery_lock(target_chat_id):
         try:
             if len(dumped_items) == 1:
                 item = dumped_items[0]
-                delivered = False
                 for attempt in range(3):
                     try:
                         await wait_for_chat_flood_cooldown(target_chat_id, min_gap=1.0)
@@ -646,7 +674,6 @@ async def deliver_dumped_album(
             has_large_item = any(item.get("is_large") for item in dumped_items)
 
             # Group into media group using Telegram file_ids (unless a >2GB Premium file requires copy_messages)
-            delivered = False
             if not has_large_item:
                 media_group = [
                     InputMediaVideo(
@@ -694,9 +721,8 @@ async def deliver_dumped_album(
                         break
 
         finally:
-            # Auto-delete temporary relayed videos from the Dump Channel so it stays 100% clean.
-            # Wrapped in a generous timeout so a slow Telegram API response can't hang the pipeline.
-            if dump_msg_ids:
+            # Only delete temporary relayed videos from Dump Channel when delivery actually succeeded!
+            if dump_msg_ids and delivered:
                 try:
                     await asyncio.wait_for(
                         client.delete_messages(chat_id=dump_chat_id, message_ids=dump_msg_ids),
@@ -707,6 +733,8 @@ async def deliver_dumped_album(
                     logger.warning(f"Timed out deleting {len(dump_msg_ids)} messages from dump channel — will be cleaned up on next run")
                 except Exception as del_err:
                     logger.debug(f"Failed to auto-delete messages from dump channel: {del_err}")
+            elif dump_msg_ids and not delivered:
+                logger.warning(f"Keeping {len(dump_msg_ids)} messages in Dump Channel {dump_chat_id} because chat delivery did not succeed.")
 
 
 async def upload_photo_albums(client, chat_id: int, image_paths: list[Path]):
@@ -740,6 +768,14 @@ async def upload_photo_albums(client, chat_id: int, image_paths: list[Path]):
                         try:
                             await wait_for_chat_flood_cooldown(chat_id, min_gap=0.8)
                             await client.send_photo(chat_id=chat_id, photo=str(img))
+                        except (FloodWait, FloodPremiumWait) as fw:
+                            register_chat_flood_wait(chat_id, float(getattr(fw, "value", 5) or 5))
+                            await wait_for_chat_flood_cooldown(chat_id, min_gap=0.8)
+                            try:
+                                await client.send_photo(chat_id=chat_id, photo=str(img))
+                            except Exception:
+                                await client.send_document(chat_id=chat_id, document=str(img))
                         except Exception:
+                            await wait_for_chat_flood_cooldown(chat_id, min_gap=0.8)
                             await client.send_document(chat_id=chat_id, document=str(img))
                     break

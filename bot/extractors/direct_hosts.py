@@ -110,8 +110,10 @@ async def _resolve_buzzheavier(url: str) -> dict:
     return None
 
 
-def _resolve_mediafire_sync(url: str) -> dict:
+def _resolve_mediafire_sync(url: str, _depth: int = 0) -> dict:
     """Resolves mediafire.com file links (supporting optional ::password)."""
+    if _depth > 3:
+        return None
     from cloudscraper import create_scraper
     from lxml.etree import HTML
 
@@ -147,7 +149,7 @@ def _resolve_mediafire_sync(url: str) -> dict:
             if not direct.startswith("http"):
                 cont = tree.xpath('//a[@id="continue-btn"]/@href')
                 if cont:
-                    return _resolve_mediafire_sync(f"https://mediafire.com/{cont[0]}")
+                    return _resolve_mediafire_sync(f"https://mediafire.com/{cont[0]}", _depth=_depth + 1)
                 return None
             fname = direct.split("/")[-1].split("?")[0] or "mediafire_file"
             return {"type": "direct", "url": direct, "title": fname, "headers": {}}
@@ -360,7 +362,10 @@ async def _resolve_terabox(url: str) -> dict:
         async with session.get(api, params=params) as resp:
             if resp.status != 200:
                 return None
-            data = await resp.json()
+            try:
+                data = await resp.json()
+            except Exception:
+                return None
             items = data.get("list") or []
             if items and items[0].get("dlink"):
                 item = items[0]

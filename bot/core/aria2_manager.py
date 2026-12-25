@@ -1,13 +1,13 @@
-import os
 import re
 import time
+import secrets
 import shutil
 import asyncio
 import logging
 from pathlib import Path
 from urllib.parse import urlparse
 
-from bot.config import ARIA2_CONNECTIONS, ARIA2_RPC_PORT, ARIA2_RPC_SECRET, DEFAULT_USER_AGENT
+from bot.config import ARIA2_CONNECTIONS, ARIA2_RPC_PORT, ARIA2_RPC_SECRET, DEFAULT_USER_AGENT, VERIFY_SSL
 
 try:
     from aioaria2 import Aria2WebsocketClient
@@ -28,6 +28,7 @@ class Aria2Manager:
         self.proc = None
         self._init_lock = asyncio.Lock()
         self._disabled = False
+        self._rpc_secret = ARIA2_RPC_SECRET
 
     @property
     def is_available(self) -> bool:
@@ -67,7 +68,9 @@ class Aria2Manager:
             except Exception:
                 pass
 
-            # Launch background aria2c RPC daemon
+            # Launch background aria2c RPC daemon with an ephemeral secret when none configured
+            if not self._rpc_secret:
+                self._rpc_secret = secrets.token_hex(16)
             server_conn = min(16, max(8, ARIA2_CONNECTIONS))
             cmd = [
                 aria2_bin,
@@ -86,7 +89,7 @@ class Aria2Manager:
                 "--disk-cache=128M",
                 "--optimize-concurrent-downloads=true",
                 "--http-accept-gzip=true",
-                "--check-certificate=false",
+                f"--check-certificate={'true' if VERIFY_SSL else 'false'}",
                 "--stream-piece-selector=geom",
                 "--timeout=60",
                 "--connect-timeout=20",
@@ -95,8 +98,8 @@ class Aria2Manager:
                 "--summary-interval=0",
                 "--quiet=true",
             ]
-            if ARIA2_RPC_SECRET:
-                cmd.append(f"--rpc-secret={ARIA2_RPC_SECRET}")
+            if self._rpc_secret:
+                cmd.append(f"--rpc-secret={self._rpc_secret}")
 
             try:
                 self.proc = await asyncio.create_subprocess_exec(
@@ -115,7 +118,7 @@ class Aria2Manager:
                     logger.warning(f"aria2c RPC daemon exited early with code {self.proc.returncode}")
                     return False
                 try:
-                    kwargs = {"token": ARIA2_RPC_SECRET} if ARIA2_RPC_SECRET else {}
+                    kwargs = {"token": self._rpc_secret} if self._rpc_secret else {}
                     client = await asyncio.wait_for(Aria2WebsocketClient.new(rpc_url, **kwargs), timeout=2.0)
                     ver = await client.getVersion()
                     self.client = client
@@ -123,6 +126,18 @@ class Aria2Manager:
                     return True
                 except Exception:
                     continue
+
+            # Prevent orphaned aria2c daemon holding port when RPC handshake times out
+            if self.proc is not None and self.proc.returncode is None:
+                try:
+                    self.proc.terminate()
+                    await asyncio.wait_for(self.proc.wait(), timeout=2.0)
+                except Exception:
+                    try:
+                        self.proc.kill()
+                    except Exception:
+                        pass
+                self.proc = None
 
             logger.warning("Timed out waiting for aria2c RPC daemon; falling back to per-task mode.")
             return False
@@ -231,7 +246,7 @@ class Aria2Manager:
                     aria2_control_file.unlink(missing_ok=True)
                     return False
 
-                await asyncio.sleep(0.8)
+                await asyncio.sleep(1.5)
 
         except asyncio.CancelledError:
             if gid and self.client:

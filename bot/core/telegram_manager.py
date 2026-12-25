@@ -5,11 +5,8 @@ from pyrogram import Client, enums
 from bot.config import (
     API_ID,
     API_HASH,
-    BOT_TOKEN,
-    SESSION_STRING,
     USER_SESSION_STRING,
     HYBRID_LEECH,
-    TELEGRAM_DC_ID,
     ROOT_DIR,
     MAX_SPLIT_SIZE_BYTES,
     PREMIUM_SPLIT_SIZE_BYTES,

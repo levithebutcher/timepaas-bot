@@ -112,8 +112,11 @@ def create_bot_client() -> Client:
     else:
         root_session = ROOT_DIR / "timepass_bot_session.session"
         bot_session = ROOT_DIR / "bot" / "timepass_bot_session.session"
+        # Prefer active non-empty session in bot/ if root session is absent or empty
         if bot_session.exists() and bot_session.stat().st_size > 0 and (not root_session.exists() or root_session.stat().st_size == 0):
             client_kwargs["name"] = str(ROOT_DIR / "bot" / "timepass_bot_session")
+        else:
+            client_kwargs["name"] = str(ROOT_DIR / "timepass_bot_session")
         client_kwargs["bot_token"] = BOT_TOKEN
 
     app = Client(**_filter_supported_client_kwargs(client_kwargs))
@@ -188,19 +191,10 @@ def main():
     logger.info("Starting Timepass Leech & Downloader Bot...")
     logger.info("==========================================")
 
-    # Ensure an event loop is set for Python 3.10+ / 3.12+ / 3.13+
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-
     try:
-        loop.run_until_complete(run_app(dump_cli=args.dump_channel))
+        asyncio.run(run_app(dump_cli=args.dump_channel))
     except (KeyboardInterrupt, SystemExit):
         logger.info("Bot shutdown requested. Goodbye!")
-    finally:
-        try:
-            loop.close()
-        except Exception:
-            pass
 
 
 if __name__ == "__main__":

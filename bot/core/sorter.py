@@ -1,5 +1,4 @@
 import re
-import math
 import logging
 from urllib.parse import urlparse, unquote
 
@@ -28,10 +27,8 @@ def natural_sort_urls(urls: list[str]) -> list[str]:
             raw_target = segments[-1] if segments else ""
             if "." in raw_target:
                 stem = raw_target.rsplit(".", 1)[0]
-                ext = "." + raw_target.rsplit(".", 1)[1]
             else:
                 stem = raw_target
-                ext = ""
 
             digits = re.findall(r"\d+", stem)
             target = stem

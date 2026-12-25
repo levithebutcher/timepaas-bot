@@ -1,7 +1,6 @@
 import re
 import asyncio
 import logging
-from urllib.parse import urlparse
 from bot.config import DEFAULT_USER_AGENT
 
 logger = logging.getLogger(__name__)
@@ -151,7 +150,7 @@ async def extract_with_playwright(url: str, timeout_seconds: int = 25) -> dict:
                 is_media = (
                     any(clean_url.endswith(ext) for ext in VALID_MEDIA_EXTENSIONS)
                     or content_type.startswith("video/")
-                    or any(k in clean_url for k in ("/get_video", "tapecontent.net", "pass_md5", "delivery"))
+                    or any(k in clean_url for k in MEDIA_KEYWORDS)
                 )
 
                 # Check for verified media attachment (never accept script or doc attachments)
@@ -226,7 +225,8 @@ async def extract_with_playwright(url: str, timeout_seconds: int = 25) -> dict:
                     try:
                         elem = await page.query_selector(a_sel)
                         if elem:
-                            btn = await elem.query_selector("button, a.btn, .btn") if elem.tag_name not in ("button", "a") else elem
+                            elem_tag = (await elem.evaluate("el => el.tagName")).lower()
+                            btn = await elem.query_selector("button, a.btn, .btn") if elem_tag not in ("button", "a") else elem
                             if btn:
                                 await btn.click(timeout=1500)
                                 await asyncio.sleep(1.0)
