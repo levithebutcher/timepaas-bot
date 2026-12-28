@@ -1,9 +1,11 @@
 import html
 import re
+import shutil
+import time
 import logging
 try:
     from pyrogram import Client, filters
-    from pyrogram.types import Message
+    from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 except ImportError:
     class _MockFilter:
         def __and__(self, other): return self
@@ -19,7 +21,9 @@ except ImportError:
         "command": lambda *args: _MockFilter()
     })
     Message = object
-from bot.config import ADMIN_IDS, THUMBNAIL_DIR
+    InlineKeyboardMarkup = None
+    InlineKeyboardButton = None
+from bot.config import ADMIN_IDS, THUMBNAIL_DIR, VERIFY_SSL
 from bot.database import (
     set_user_thumb,
     clear_user_thumb,
@@ -29,18 +33,60 @@ from bot.database import (
     get_dump_channel,
     set_dump_channel
 )
-from bot.core.queue_manager import queue_manager
+from bot.core.cleaner import get_free_disk_gb
+from bot.core.queue_manager import queue_manager, get_background_task_count
 from bot.core.aria2_manager import aria2_manager
-from bot.core.progress import render_global_status_text
+from bot.core.telegram_manager import TelegramManager
+from bot.core.progress import render_global_status_text, get_flood_status, format_size, format_time
 
 logger = logging.getLogger(__name__)
+_BOT_START_TIME = time.monotonic()
 
 
 def is_authorized(user_id: int) -> bool:
-    """Checks if user is in ADMIN_IDS. If ADMIN_IDS is empty, grants access."""
+    """Checks if user is in ADMIN_IDS. Fails closed if ADMIN_IDS is unset."""
     if not ADMIN_IDS:
-        return True
+        return False
     return user_id in ADMIN_IDS
+
+
+async def render_settings_panel(user_id: int) -> tuple[str, object]:
+    """Builds the unified /settings inline control panel text + markup."""
+    s = await get_user_settings(user_id)
+    dump_id = await get_dump_channel()
+    ad = s.get("auto_delete_link", True)
+    az = s.get("auto_extract_zip", True)
+    has_thumb = bool(s.get("custom_thumb"))
+    has_cap = bool(s.get("custom_caption"))
+
+    dump_line = f"• <b>Dump Relay (Option B):</b> <code>{html.escape(str(dump_id))}</code>\n" if dump_id else "• <b>Dump Relay (Option B):</b> ⚪ Disabled (Direct Mode)\n"
+    text = (
+        "<blockquote>"
+        "⚙️ <b>BOT SETTINGS PANEL</b>\n\n"
+        f"• <b>Auto-Delete Links:</b> {'🟢 ON' if ad else '🔴 OFF'}\n"
+        f"• <b>Auto-Extract Archives:</b> {'🟢 ON' if az else '🔴 OFF'}\n"
+        f"• <b>Custom Thumbnail:</b> {'✅ Set' if has_thumb else '⚪ Default'}\n"
+        f"• <b>Custom Caption:</b> {'✅ Set' if has_cap else '⚪ Default'}\n"
+        f"{dump_line}"
+        f"• <b>TLS Verify (SSL):</b> {'🟢 ON' if VERIFY_SSL else '🟡 OFF'}\n"
+        "</blockquote>"
+    )
+
+    markup = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(f"🗑️ Auto-Del: {'ON' if ad else 'OFF'}", callback_data="cfg:autodel"),
+            InlineKeyboardButton(f"📦 Auto-Zip: {'ON' if az else 'OFF'}", callback_data="cfg:autozip"),
+        ],
+        [
+            InlineKeyboardButton("🧹 Clear Thumb", callback_data="cfg:clearthumb"),
+            InlineKeyboardButton("✏️ Clear Caption", callback_data="cfg:clearcap"),
+        ],
+        [
+            InlineKeyboardButton("♻️ Clear URL Cache", callback_data="cfg:clearcache"),
+            InlineKeyboardButton("✖️ Close", callback_data="cfg:close"),
+        ],
+    ]) if InlineKeyboardMarkup and InlineKeyboardButton else None
+    return text, markup
 
 
 @Client.on_message(filters.command("start") & filters.private)
@@ -76,7 +122,10 @@ async def help_handler(client: Client, message: Message):
         "• <code>&lt;link&gt;</code> — Download & upload single video\n"
         "• <code>&lt;link1&gt; &lt;link2&gt;...</code> — Auto-grouped video album\n"
         "• <code>/album &lt;links&gt;</code> — Force album mode\n"
-        "• <code>/status</code> — View active tasks\n"
+        "• <code>/mp3 &lt;link&gt;</code> — Extract MP3 audio with tags\n"
+        "• <code>/status</code> — View active tasks & albums\n"
+        "• <code>/settings</code> — Interactive settings panel\n"
+        "• <code>/health</code> — Diagnostics, disk, binaries & FloodWait status\n"
         "• <code>/cancelall</code> — Cancel all active tasks\n"
         "• <code>/setthumb</code> — Reply to image to set thumbnail\n"
         "• <code>/clearthumb</code> — Reset thumbnail\n"
@@ -100,6 +149,54 @@ async def status_handler(client: Client, message: Message):
     aria2_speed = await aria2_manager.get_global_speed()
     text, markup = render_global_status_text(active_tasks, aria2_speed_bps=aria2_speed, page=0)
     await message.reply_text(text, reply_markup=markup)
+
+
+@Client.on_message(filters.command("settings") & filters.private)
+async def settings_handler(client: Client, message: Message):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
+    if not is_authorized(user_id):
+        return
+
+    text, markup = await render_settings_panel(user_id)
+    await message.reply_text(text, reply_markup=markup)
+
+
+@Client.on_message(filters.command("health") & filters.private)
+async def health_handler(client: Client, message: Message):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
+    if not is_authorized(user_id):
+        return
+
+    uptime_s = time.monotonic() - _BOT_START_TIME
+    free_gb = get_free_disk_gb()
+    aria2_sp = await aria2_manager.get_global_speed()
+    active_snap = queue_manager.get_status_snapshot()
+    flood_info = get_flood_status()
+    bins = {b: bool(shutil.which(b)) for b in ("ffmpeg", "ffprobe", "aria2c", "7z", "deno", "node")}
+    bin_str = " | ".join(f"{k}: {'✅' if v else '❌'}" for k, v in bins.items())
+
+    sys_line = ""
+    try:
+        import psutil
+        sys_line = f"• <b>CPU / RAM:</b> <code>{psutil.cpu_percent(interval=None)}%</code> / <code>{psutil.virtual_memory().percent}%</code>\n"
+    except Exception:
+        pass
+
+    text = (
+        "<blockquote>"
+        "🩺 <b>BOT HEALTH & DIAGNOSTICS</b>\n\n"
+        f"• <b>Uptime:</b> <code>{format_time(uptime_s)}</code>\n"
+        f"{sys_line}"
+        f"• <b>Free Disk:</b> <code>{free_gb:.1f} GB</code>\n"
+        f"• <b>Active Items:</b> <code>{len(active_snap)}</code> | <b>BG Tasks:</b> <code>{get_background_task_count()}</code>\n"
+        f"• <b>Aria2 RPC:</b> {'🟢 Active' if aria2_manager.is_available else '⚪ Off'} ({format_size(aria2_sp)}/s)\n"
+        f"• <b>Hybrid 4GB User:</b> {'🟢 Premium' if TelegramManager.is_premium_user else '⚪ Standard (2GB)'}\n"
+        f"• <b>FloodWait Chats:</b> <code>{len(flood_info['cooldown_chats'])}</code> | <b>Recovery:</b> <code>{len(flood_info['recovery_chats'])}</code>\n"
+        f"• <b>TLS Verify:</b> {'🟢 ON' if VERIFY_SSL else '🟡 OFF'}\n\n"
+        f"<b>Binaries:</b>\n<code>{bin_str}</code>"
+        "</blockquote>"
+    )
+    await message.reply_text(text)
 
 
 @Client.on_message(filters.command("cancelall") & filters.private)

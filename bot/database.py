@@ -1,3 +1,4 @@
+import time
 from contextlib import asynccontextmanager
 import aiosqlite
 from bot.config import DATABASE_PATH, DUMP_CHANNEL_ID
@@ -33,6 +34,15 @@ async def init_db():
             CREATE TABLE IF NOT EXISTS bot_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS url_cache (
+                canonical_key TEXT PRIMARY KEY,
+                file_id TEXT,
+                title TEXT,
+                media_type TEXT DEFAULT 'video',
+                created_at REAL
             )
         """)
         await db.commit()
@@ -121,6 +131,72 @@ async def get_dump_channel() -> int | str | None:
     except Exception:
         pass
     return DUMP_CHANNEL_ID
+
+
+async def set_user_auto_extract_zip(user_id: int, enabled: bool):
+    """Update or toggle user auto-extract archive setting."""
+    async with _connect_db() as db:
+        await db.execute("""
+            INSERT INTO user_settings (user_id, auto_extract_zip)
+            VALUES (?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET auto_extract_zip = excluded.auto_extract_zip
+        """, (user_id, 1 if enabled else 0))
+        await db.commit()
+
+
+async def get_cached_media(canonical_key: str, max_age_seconds: float = 7 * 86400) -> dict | None:
+    """Returns cached Telegram file_id entry for a previously delivered URL if fresh."""
+    if not canonical_key:
+        return None
+    async with _connect_db() as db:
+        async with db.execute(
+            "SELECT file_id, title, media_type, created_at FROM url_cache WHERE canonical_key = ?",
+            (canonical_key,),
+        ) as cursor:
+            row = await cursor.fetchone()
+            if not row or not row[0]:
+                return None
+            if max_age_seconds > 0 and (time.time() - float(row[3] or 0.0)) > max_age_seconds:
+                return None
+            return {
+                "file_id": row[0],
+                "title": row[1] or "",
+                "media_type": row[2] or "video",
+                "created_at": row[3] or 0.0,
+            }
+
+
+async def save_cached_media(canonical_key: str, file_id: str, title: str = "", media_type: str = "video"):
+    """Stores a delivered Telegram file_id keyed by canonical URL for instant dedup relay."""
+    if not canonical_key or not file_id:
+        return
+    async with _connect_db() as db:
+        await db.execute("""
+            INSERT INTO url_cache (canonical_key, file_id, title, media_type, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(canonical_key) DO UPDATE SET
+                file_id = excluded.file_id,
+                title = excluded.title,
+                media_type = excluded.media_type,
+                created_at = excluded.created_at
+        """, (canonical_key, file_id, title, media_type, time.time()))
+        await db.commit()
+
+
+async def delete_cached_media(canonical_key: str):
+    """Deletes a stale cached URL entry (e.g. if Telegram rejects an expired file_id)."""
+    if not canonical_key:
+        return
+    async with _connect_db() as db:
+        await db.execute("DELETE FROM url_cache WHERE canonical_key = ?", (canonical_key,))
+        await db.commit()
+
+
+async def clear_url_cache():
+    """Clears all cached URL -> file_id mappings."""
+    async with _connect_db() as db:
+        await db.execute("DELETE FROM url_cache")
+        await db.commit()
 
 
 async def set_dump_channel(channel_id: int | str | None):

@@ -13,7 +13,15 @@ except ImportError:
 from bot.core.queue_manager import queue_manager
 from bot.core.aria2_manager import aria2_manager
 from bot.core.progress import render_global_status_text
-from bot.handlers.commands import is_authorized
+from bot.database import (
+    clear_url_cache,
+    clear_user_thumb,
+    get_user_settings,
+    set_user_auto_delete_link,
+    set_user_auto_extract_zip,
+    set_user_caption,
+)
+from bot.handlers.commands import is_authorized, render_settings_panel
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +96,58 @@ async def callback_handler(client: Client, callback: CallbackQuery):
                 pass
         else:
             await callback.answer("Album batch is already finished or cannot be cancelled.", show_alert=True)
+        return
+
+    if data.startswith("retry:"):
+        retry_id = data.split(":", 1)[1]
+        entry = queue_manager.pop_retry_urls(retry_id)
+        if not entry:
+            await callback.answer("Retry link expire ho gaya ya pehle hi queue ho chuka hai.", show_alert=True)
+            return
+        owner_id, retry_urls, is_album = entry
+        if owner_id and owner_id != user_id:
+            await callback.answer("⛔ Ye retry batch aapka nahi hai.", show_alert=True)
+            return
+        from bot.handlers.message_parser import process_submitted_urls
+        await callback.answer(f"🔁 Retrying {len(retry_urls)} failed link(s)...", show_alert=False)
+        await process_submitted_urls(client, callback.message, "\n".join(retry_urls), is_album=is_album)
+        return
+
+    if data.startswith("cfg:"):
+        action = data.split(":", 1)[1]
+        if action == "close":
+            try:
+                await callback.message.delete()
+            except Exception:
+                pass
+            await callback.answer("Closed", show_alert=False)
+            return
+
+        cur = await get_user_settings(user_id)
+        if action == "autodel":
+            await set_user_auto_delete_link(user_id, not cur.get("auto_delete_link", True))
+            await callback.answer("Auto-Delete toggled!")
+        elif action == "autozip":
+            await set_user_auto_extract_zip(user_id, not cur.get("auto_extract_zip", True))
+            await callback.answer("Auto-Extract toggled!")
+        elif action == "clearthumb":
+            await clear_user_thumb(user_id)
+            await callback.answer("Custom thumbnail cleared!")
+        elif action == "clearcap":
+            await set_user_caption(user_id, None)
+            await callback.answer("Custom caption cleared!")
+        elif action == "clearcache":
+            await clear_url_cache()
+            await callback.answer("URL duplicate cache cleared!")
+        else:
+            await callback.answer("Unknown setting.", show_alert=False)
+            return
+
+        text, markup = await render_settings_panel(user_id)
+        try:
+            await callback.message.edit_text(text, reply_markup=markup)
+        except Exception:
+            pass
         return
 
     if data.startswith("zipchoice:"):

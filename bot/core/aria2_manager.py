@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from bot.config import ARIA2_CONNECTIONS, ARIA2_RPC_PORT, ARIA2_RPC_SECRET, DEFAULT_USER_AGENT, VERIFY_SSL
+from bot.core.cleaner import terminate_proc
 
 try:
     from aioaria2 import Aria2WebsocketClient
@@ -129,14 +130,7 @@ class Aria2Manager:
 
             # Prevent orphaned aria2c daemon holding port when RPC handshake times out
             if self.proc is not None and self.proc.returncode is None:
-                try:
-                    self.proc.terminate()
-                    await asyncio.wait_for(self.proc.wait(), timeout=2.0)
-                except Exception:
-                    try:
-                        self.proc.kill()
-                    except Exception:
-                        pass
+                await terminate_proc(self.proc, grace=2.0)
                 self.proc = None
 
             logger.warning("Timed out waiting for aria2c RPC daemon; falling back to per-task mode.")
@@ -279,14 +273,7 @@ class Aria2Manager:
                 pass
             self.client = None
         if self.proc is not None and self.proc.returncode is None:
-            try:
-                self.proc.terminate()
-                await asyncio.wait_for(self.proc.wait(), timeout=3.0)
-            except Exception:
-                try:
-                    self.proc.kill()
-                except Exception:
-                    pass
+            await terminate_proc(self.proc, grace=3.0)
             self.proc = None
 
 

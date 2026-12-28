@@ -85,16 +85,16 @@ def register_chat_flood_wait(chat_id: int, wait_seconds: float) -> float:
     """
     if not chat_id:
         return 0.0
-    now = time.time()
+    now = time.monotonic()
     raw_wait = max(0.0, float(wait_seconds or 0.0))
 
     last_strike = _CHAT_LAST_STRIKE_AT.get(chat_id, 0.0)
-    if now - last_strike > 300.0:
+    if last_strike == 0.0 or now - last_strike > 300.0:
         _CHAT_FLOOD_STRIKES[chat_id] = 0
 
     prev_until = _CHAT_FLOOD_UNTIL.get(chat_id, 0.0)
     # Debounce simultaneous worker hits within 3s so 1 burst counts as 1 strike
-    if now >= prev_until - 1.0 or (now - last_strike) > 3.0:
+    if now >= prev_until - 1.0 or last_strike == 0.0 or (now - last_strike) > 3.0:
         strikes = min(5, _CHAT_FLOOD_STRIKES.get(chat_id, 0) + 1)
         _CHAT_FLOOD_STRIKES[chat_id] = strikes
         _CHAT_LAST_STRIKE_AT[chat_id] = now
@@ -125,7 +125,7 @@ def is_chat_flood_limited(chat_id: int) -> bool:
     until = _CHAT_FLOOD_UNTIL.get(chat_id, 0.0)
     if until <= 0.0:
         return False
-    if time.time() >= until:
+    if time.monotonic() >= until:
         _CHAT_FLOOD_UNTIL.pop(chat_id, None)
         return False
     return True
@@ -136,11 +136,52 @@ def is_chat_in_recovery(chat_id: int) -> bool:
     until = _CHAT_RECOVERY_UNTIL.get(chat_id, 0.0)
     if until <= 0.0:
         return False
-    if time.time() >= until:
+    if time.monotonic() >= until:
         _CHAT_RECOVERY_UNTIL.pop(chat_id, None)
         _CHAT_FLOOD_STRIKES.pop(chat_id, None)
         return False
     return True
+
+
+def get_flood_status() -> dict:
+    """Returns summary of active FloodWait cooldowns and recovery chats for /health."""
+    now = time.monotonic()
+    active_flood = {cid: round(until - now, 1) for cid, until in list(_CHAT_FLOOD_UNTIL.items()) if until > now}
+    active_recovery = {cid: round(until - now, 1) for cid, until in list(_CHAT_RECOVERY_UNTIL.items()) if until > now}
+    return {
+        "cooldown_chats": active_flood,
+        "recovery_chats": active_recovery,
+    }
+
+
+def truncate_caption(caption: str, max_len: int = 1024) -> str:
+    """Truncates Telegram media captions safely to <= 1024 chars without breaking open HTML tags."""
+    if not caption or len(caption) <= max_len:
+        return caption or ""
+    limit = max(0, max_len - 3)
+    cut = caption[:limit]
+    # Avoid slicing mid-HTML tag like '<cod'
+    last_lt = cut.rfind("<")
+    last_gt = cut.rfind(">")
+    if last_lt > last_gt:
+        cut = cut[:last_lt]
+    # Close any unclosed common Telegram HTML tags in LIFO order
+    import re as _re
+    stack: list[str] = []
+    for m in _re.finditer(r"<(/?)(b|i|u|s|code|pre|blockquote|tg-spoiler|a)(?:\s[^>]*)?>", cut, _re.IGNORECASE):
+        is_close, tag = bool(m.group(1)), m.group(2).lower()
+        if not is_close:
+            stack.append(tag)
+        elif stack and tag in stack:
+            while stack:
+                popped = stack.pop()
+                if popped == tag:
+                    break
+    closing = "".join(f"</{tag}>" for tag in reversed(stack))
+    max_body = max(0, max_len - 3 - len(closing))
+    if len(cut) > max_body:
+        cut = cut[:max_body]
+    return cut + "..." + closing
 
 
 def clear_message_tracking(chat_id: int, message_id: int):
@@ -168,7 +209,7 @@ async def wait_for_chat_flood_cooldown(chat_id: int, min_gap: float = 0.0):
     if not chat_id:
         return
     async with _get_chat_api_lock(chat_id):
-        now = time.time()
+        now = time.monotonic()
         flood_until = _CHAT_FLOOD_UNTIL.get(chat_id, 0.0)
         woke_from_flood = False
         if flood_until > now:
@@ -176,7 +217,7 @@ async def wait_for_chat_flood_cooldown(chat_id: int, min_gap: float = 0.0):
             logger.info(f"FloodWait Shield: waiting {sleep_for:.1f}s (incl. safety buffer) on chat {chat_id}...")
             await asyncio.sleep(sleep_for)
             _CHAT_FLOOD_UNTIL.pop(chat_id, None)
-            now = time.time()
+            now = time.monotonic()
             _CHAT_LAST_API_TIME[chat_id] = now
             woke_from_flood = True
         elif flood_until > 0.0:
@@ -192,9 +233,9 @@ async def wait_for_chat_flood_cooldown(chat_id: int, min_gap: float = 0.0):
             elapsed = now - last_api
             if elapsed < effective_gap:
                 await asyncio.sleep(effective_gap - elapsed)
-            _CHAT_LAST_API_TIME[chat_id] = time.time()
+            _CHAT_LAST_API_TIME[chat_id] = time.monotonic()
         elif effective_gap > 0.0:
-            _CHAT_LAST_API_TIME[chat_id] = time.time()
+            _CHAT_LAST_API_TIME[chat_id] = time.monotonic()
 
 
 async def safe_edit_status_text(
@@ -219,20 +260,20 @@ async def safe_edit_status_text(
         if is_chat_flood_limited(chat_id):
             return False
 
-        now = time.time()
+        now = time.monotonic()
         in_recovery = is_chat_in_recovery(chat_id)
         last_time = _LAST_UPDATE_TIMES.get(msg_key, 0.0)
         min_msg_interval = 1.5 if force else PROGRESS_UPDATE_INTERVAL
         if in_recovery:
             min_msg_interval = max(min_msg_interval, 3.0 if force else 6.0)
-        if now - last_time < min_msg_interval:
+        if last_time > 0.0 and (now - last_time < min_msg_interval):
             return False
 
         min_chat_interval = 0.8 if force else 2.0
         if in_recovery:
             min_chat_interval = 3.0 if force else 6.0
         last_chat_edit = _CHAT_LAST_EDIT_TIME.get(chat_id, 0.0)
-        if now - last_chat_edit < min_chat_interval:
+        if last_chat_edit > 0.0 and (now - last_chat_edit < min_chat_interval):
             return False
 
         markup_sig = ""
@@ -274,7 +315,7 @@ async def safe_edit_status_text(
                 f"FloodWait Shield triggered on chat {chat_id} (msg {message_id}): "
                 f"skipping edits for {total_wait:.1f}s (incl. buffer, non-blocking)"
             )
-            _LAST_UPDATE_TIMES[msg_key] = time.time() + total_wait
+            _LAST_UPDATE_TIMES[msg_key] = time.monotonic() + total_wait
             return False
         except Exception as e:
             logger.debug(f"safe_edit_status_text skipped ({chat_id}:{message_id}): {e}")

@@ -1,5 +1,7 @@
 import re
 import time
+import uuid
+import weakref
 import shutil
 import asyncio
 import logging
@@ -49,17 +51,99 @@ from bot.core.downloader import (
     download_m3u8_stream,
     download_ytdlp_media,
     download_gallery_dl,
+    download_audio_mp3,
     derive_filename
 )
 from bot.core.splitter import split_video_file
 from bot.core.archive_manager import is_archive_file, async_extract_archive
-from bot.core.uploader import upload_file, upload_photo_albums, upload_video_albums, upload_single_to_dump, deliver_dumped_album
+from bot.core.uploader import (
+    upload_file,
+    upload_audio_file,
+    upload_photo_albums,
+    upload_video_albums,
+    upload_single_to_dump,
+    deliver_dumped_album,
+)
 from bot.core.telegram_manager import TelegramManager
 from bot.extractors.manager import extract_media_link
-from bot.database import get_user_settings, get_dump_channel
+from bot.database import (
+    get_user_settings,
+    get_dump_channel,
+    get_cached_media,
+    save_cached_media,
+    delete_cached_media,
+)
 from bot.core.sorter import split_into_album_chunks
 
 logger = logging.getLogger(__name__)
+
+# Strong registry for background asyncio tasks so Python never GCs them mid-run
+_BG_TASKS: set[asyncio.Task] = set()
+_LOOP_HOST_SEMS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Semaphore]] = (
+    weakref.WeakKeyDictionary()
+)
+
+# Per-host extraction concurrency caps to avoid rate-limit storms (e.g., Streamtape timeouts)
+_HOST_CONCURRENCY_LIMITS: dict[str, int] = {
+    "streamtape": 2,
+    "strtape": 2,
+    "lulustream": 3,
+    "luluvdo": 3,
+    "luluvid": 3,
+    "lplaygo": 3,
+    "streamfiles": 3,
+    "streamfile": 3,
+    "vidara": 6,
+    "gasobni": 6,
+}
+
+
+def spawn_task(coro, *, name: str | None = None) -> asyncio.Task:
+    """Creates and tracks a background task with automatic exception logging."""
+    task = asyncio.create_task(coro, name=name)
+    _BG_TASKS.add(task)
+
+    def _on_done(t: asyncio.Task) -> None:
+        _BG_TASKS.discard(t)
+        if t.cancelled():
+            return
+        exc = t.exception()
+        if exc is not None:
+            logger.error("Background task %s failed: %s", t.get_name(), exc, exc_info=exc)
+
+    task.add_done_callback(_on_done)
+    return task
+
+
+async def cancel_background_tasks() -> None:
+    """Cancels and awaits all tracked background tasks during graceful shutdown."""
+    pending = list(_BG_TASKS)
+    for t in pending:
+        t.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+    _BG_TASKS.clear()
+
+
+def get_background_task_count() -> int:
+    return len(_BG_TASKS)
+
+
+def get_host_semaphore(url: str) -> asyncio.Semaphore:
+    """Returns a per-host extraction semaphore scoped to the running event loop."""
+    host = (urlparse(url).hostname or "").lower()
+    bucket = "default"
+    limit = MAX_CONCURRENT_TASKS
+    for token, cap in _HOST_CONCURRENCY_LIMITS.items():
+        if token in host:
+            bucket = token
+            limit = cap
+            break
+    loop = asyncio.get_running_loop()
+    loop_map = _LOOP_HOST_SEMS.setdefault(loop, {})
+    if bucket not in loop_map:
+        loop_map[bucket] = asyncio.Semaphore(limit)
+    return loop_map[bucket]
 
 
 @dataclass
@@ -79,6 +163,7 @@ class DownloadTask:
     total_bytes: int = 0
     speed_bps: float = 0.0
     archive_password: str | None = None
+    audio_only: bool = False
 
 
 def _split_url_and_password(raw_url: str) -> tuple[str, str | None]:
@@ -147,7 +232,21 @@ class QueueManager:
         self._user_task_counts: dict[int, int] = {}
         self._active_chat_batches: dict[int, str] = {}
         self._chat_active_album_batches: dict[int, dict[str, BatchInfo]] = {}
+        self._retry_store: dict[str, tuple[int, list[str], bool]] = {}
         self._workers: list[asyncio.Task] = []
+
+    def store_retry_urls(self, user_id: int, urls: list[str], is_album: bool = False) -> str:
+        """Stores failed URLs under a compact 8-char ID so callback_data stays well under 64 bytes."""
+        if len(self._retry_store) >= 100:
+            oldest_key = next(iter(self._retry_store), None)
+            if oldest_key:
+                self._retry_store.pop(oldest_key, None)
+        rid = uuid.uuid4().hex[:8]
+        self._retry_store[rid] = (user_id, list(urls), is_album)
+        return rid
+
+    def pop_retry_urls(self, retry_id: str) -> tuple[int, list[str], bool] | None:
+        return self._retry_store.pop(retry_id, None)
 
     def get_status_snapshot(self) -> list:
         """Returns unified active DownloadTask list + active album pipeline snapshots for /status."""
@@ -390,8 +489,83 @@ class QueueManager:
             if archive_password:
                 task.archive_password = archive_password
 
+            # URL Duplicate Cache check (single non-audio video URLs)
+            cache_key = ""
+            if not task.audio_only and not archive_password and not is_album_mode:
+                try:
+                    from bot.handlers.message_parser import get_canonical_url_key
+                    cache_key = get_canonical_url_key(clean_url)
+                    cached = await get_cached_media(cache_key)
+                    if cached and cached.get("file_id") and cached.get("media_type") == "video":
+                        try:
+                            cap = user_settings.get("custom_caption") or f"🎬 <code>{html.escape(cached['title'] or 'Cached Video')}</code>"
+                            await wait_for_chat_flood_cooldown(task.chat_id, min_gap=0.8)
+                            await client.send_video(
+                                chat_id=task.chat_id,
+                                video=cached["file_id"],
+                                caption=cap,
+                                supports_streaming=True,
+                            )
+                            logger.info(f"Served cached Telegram file_id instantly for {cache_key}")
+                            task.status = "Done"
+                            await self._handle_task_completion(client, task, "Done")
+                            return
+                        except Exception as cache_err:
+                            logger.debug(f"Cached file_id rejected for {cache_key} ({cache_err}); re-downloading.")
+                            await delete_cached_media(cache_key)
+                except Exception as ce:
+                    logger.debug(f"URL cache lookup skipped: {ce}")
+
+            # Dedicated /mp3 Audio Extraction Mode
+            if task.audio_only:
+                task.status = "Downloading Audio"
+                start_dl_time = time.time()
+
+                async def audio_dl_progress(current, total):
+                    if task.cancel_event.is_set():
+                        raise asyncio.CancelledError()
+                    elapsed = max(0.01, time.time() - start_dl_time)
+                    task.current_bytes = current
+                    task.total_bytes = total
+                    task.speed_bps = current / elapsed if current > 0 else 0.0
+                    await update_status_message(
+                        client=client,
+                        chat_id=task.chat_id,
+                        message_id=task.status_msg_id,
+                        task_id=task.id,
+                        action="🎵 Extracting & converting MP3 audio...",
+                        current=current,
+                        total=total,
+                        start_time=start_dl_time,
+                        file_name=clean_url.split("/")[-1][:30] or "Audio Track",
+                        is_album=False,
+                    )
+
+                mp3_path, audio_meta = await download_audio_mp3(
+                    url=clean_url,
+                    target_dir=task_dir / "audio",
+                    progress_callback=audio_dl_progress,
+                    cancel_event=task.cancel_event,
+                )
+                task.status = "Uploading Audio"
+                cap = user_settings.get("custom_caption") or f"🎵 <code>{html.escape(mp3_path.name)}</code>"
+                await upload_audio_file(
+                    client=client,
+                    chat_id=task.chat_id,
+                    file_path=mp3_path,
+                    caption=cap,
+                    title=audio_meta.get("title", ""),
+                    performer=audio_meta.get("performer", ""),
+                    duration=audio_meta.get("duration", 0),
+                    custom_thumb=user_settings.get("custom_thumb"),
+                )
+                task.status = "Done"
+                await self._handle_task_completion(client, task, "Done")
+                return
+
             try:
-                media_info = await asyncio.wait_for(extract_media_link(clean_url), timeout=60.0)
+                async with get_host_semaphore(clean_url):
+                    media_info = await asyncio.wait_for(extract_media_link(clean_url), timeout=60.0)
             except asyncio.TimeoutError:
                 raise RuntimeError("Extraction timed out after 60s (host unresponsive).")
 
@@ -679,7 +853,7 @@ class QueueManager:
                         dumped_items=[dumped]
                     )
                 else:
-                    await upload_file(
+                    sent = await upload_file(
                         client=client,
                         chat_id=task.chat_id,
                         file_path=part,
@@ -687,6 +861,16 @@ class QueueManager:
                         custom_thumb=user_settings.get("custom_thumb"),
                         progress_callback=up_progress
                     )
+                    if cache_key and len(parts_to_upload) == 1 and sent is not None:
+                        fid = (
+                            getattr(getattr(sent, "video", None), "file_id", None)
+                            or getattr(getattr(sent, "document", None), "file_id", None)
+                        )
+                        if fid and getattr(sent, "video", None):
+                            try:
+                                await save_cached_media(cache_key, fid, part.name, "video")
+                            except Exception:
+                                pass
 
             task.status = "Done"
             await self._handle_task_completion(client, task, "Done")
@@ -904,9 +1088,10 @@ class QueueManager:
                                 }
                             await refresh_dashboard(force=True)
 
-                            # Fast-Fail 45s extraction timeout: prevents dead/unresponsive hosts from freezing the queue
+                            # Fast-Fail 45s extraction timeout guarded by per-host concurrency limiter
                             try:
-                                media_info = await asyncio.wait_for(extract_media_link(url), timeout=45.0)
+                                async with get_host_semaphore(url):
+                                    media_info = await asyncio.wait_for(extract_media_link(url), timeout=45.0)
                             except asyncio.TimeoutError:
                                 raise RuntimeError("Extraction timed out after 45s (host unresponsive).")
 
@@ -1256,13 +1441,24 @@ class QueueManager:
                 current_chunk.append("</blockquote>")
             messages_to_send.append("\n".join(current_chunk))
 
-        for msg_text in messages_to_send:
+        retry_markup = None
+        if batch.failed_urls and InlineKeyboardMarkup and InlineKeyboardButton:
+            failed_only = [str(u) for u, _ in batch.failed_urls if u]
+            if failed_only:
+                rid = self.store_retry_urls(batch.user_id, failed_only, is_album=batch.is_album)
+                retry_markup = InlineKeyboardMarkup([
+                    [InlineKeyboardButton(f"🔁 Retry Failed ({len(failed_only)})", callback_data=f"retry:{rid}")]
+                ])
+
+        for idx_msg, msg_text in enumerate(messages_to_send):
             for attempt in range(3):
                 try:
                     await wait_for_chat_flood_cooldown(batch.chat_id, min_gap=0.5)
                     send_kwargs = dict(chat_id=batch.chat_id, text=msg_text)
                     if HTML_PARSE_MODE:
                         send_kwargs["parse_mode"] = HTML_PARSE_MODE
+                    if retry_markup is not None and idx_msg == len(messages_to_send) - 1:
+                        send_kwargs["reply_markup"] = retry_markup
                     await client.send_message(**send_kwargs)
                     break
                 except (FloodWait, FloodPremiumWait) as fw:

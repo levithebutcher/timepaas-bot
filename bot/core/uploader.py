@@ -55,8 +55,8 @@ except ImportError:
             self.height = height
             self.supports_streaming = supports_streaming
 
-from bot.core.cleaner import async_remove_path
-from bot.core.progress import register_chat_flood_wait, wait_for_chat_flood_cooldown
+from bot.core.cleaner import async_remove_path, terminate_proc
+from bot.core.progress import register_chat_flood_wait, wait_for_chat_flood_cooldown, truncate_caption
 from bot.core.telegram_manager import TelegramManager
 
 try:
@@ -266,36 +266,70 @@ async def ensure_video_has_audio(file_path: Path) -> Path:
     return file_path
 
 
-async def generate_thumbnail(file_path: Path, thumb_path: Path, duration: int = 1) -> Path:
-    """Extracts a video frame as a JPG thumbnail (avoiding seeking past end of short videos)."""
-    seek_seconds = min(1, max(0, duration // 2))
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-ss", str(seek_seconds),
-        "-i", str(file_path),
-        "-vframes", "1",
-        "-q:v", "2",
-        str(thumb_path)
-    ]
+def _optimize_thumbnail_sync(thumb_path: Path, max_dim: int = 320, max_bytes: int = 180 * 1024) -> float:
+    """
+    Ensures thumbnail meets Telegram spec (RGB JPEG, <= 320px, <= 180 KB) using Pillow.
+    Returns mean luminance (0-255) so callers can detect and skip black intro frames.
+    """
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL
-        )
+        from PIL import Image, ImageStat
+    except ImportError:
+        return 128.0
+
+    with Image.open(thumb_path) as img:
+        rgb = img.convert("RGB")
+        lum = float(ImageStat.Stat(rgb.convert("L")).mean[0])
+        if max(rgb.size) > max_dim:
+            rgb.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+        for q in (88, 76, 62, 48):
+            rgb.save(thumb_path, format="JPEG", quality=q, optimize=True)
+            if thumb_path.stat().st_size <= max_bytes:
+                break
+    return lum
+
+
+async def generate_thumbnail(file_path: Path, thumb_path: Path, duration: int = 1) -> Path:
+    """Extracts a Telegram-spec JPG thumbnail (<=320px, <=180KB), skipping dark intro frames."""
+    seek_candidates = [
+        min(max(1, int(duration * 0.15)), max(1, duration - 1)) if duration > 2 else 0,
+        min(max(1, int(duration * 0.40)), max(1, duration - 1)) if duration > 4 else 0,
+    ]
+    seen_seeks: list[int] = []
+    for s in seek_candidates:
+        if s not in seen_seeks:
+            seen_seeks.append(s)
+
+    for idx, seek_seconds in enumerate(seen_seeks):
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-ss", str(seek_seconds),
+            "-i", str(file_path),
+            "-vframes", "1",
+            "-q:v", "2",
+            str(thumb_path)
+        ]
         try:
-            await asyncio.wait_for(proc.communicate(), timeout=30.0)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            logger.debug(f"Thumbnail generation timed out for {file_path.name}")
-            return None
-        if thumb_path.exists() and thumb_path.stat().st_size > 0:
-            return thumb_path
-    except Exception as e:
-        logger.debug(f"Failed to generate thumbnail for {file_path.name}: {e}")
-    return None
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL
+            )
+            try:
+                await asyncio.wait_for(proc.communicate(), timeout=30.0)
+            except asyncio.TimeoutError:
+                await terminate_proc(proc)
+                logger.debug(f"Thumbnail generation timed out for {file_path.name}")
+                return None
+            if thumb_path.exists() and thumb_path.stat().st_size > 0:
+                lum = await asyncio.to_thread(_optimize_thumbnail_sync, thumb_path)
+                # If intro frame is near-black and we have a second timestamp, try again
+                if lum < 18.0 and idx < len(seen_seeks) - 1:
+                    continue
+                return thumb_path
+        except Exception as e:
+            logger.debug(f"Failed to generate thumbnail for {file_path.name}: {e}")
+    return thumb_path if (thumb_path.exists() and thumb_path.stat().st_size > 0) else None
 
 
 async def prepare_video_upload_data(
@@ -356,6 +390,7 @@ async def upload_file(
         raise FileNotFoundError(f"File to upload does not exist or is empty: {file_path}")
 
     max_upload_retries = 3
+    caption = truncate_caption(caption)
     file_size = file_path.stat().st_size
     tx_client = TelegramManager.get_upload_client(file_size, client, chat_id=chat_id)
 
@@ -478,7 +513,7 @@ async def upload_video_albums(
             return InputMediaVideo(
                 media=str(file_path),
                 thumb=actual_thumb,
-                caption=caption,
+                caption=truncate_caption(caption),
                 duration=duration,
                 width=width,
                 height=height,
@@ -537,6 +572,7 @@ async def upload_single_to_dump(
         raise FileNotFoundError(f"File to upload does not exist or is empty: {file_path}")
 
     file_size = file_path.stat().st_size
+    caption = truncate_caption(caption)
     tx_client = TelegramManager.get_upload_client(file_size, client, chat_id=0, dump_channel=dump_chat_id)
     file_path, duration, width, height, generated_thumb, actual_thumb = await prepare_video_upload_data(
         file_path, custom_thumb
@@ -678,7 +714,7 @@ async def deliver_dumped_album(
                 media_group = [
                     InputMediaVideo(
                         media=item["file_id"],
-                        caption=item["caption"],
+                        caption=truncate_caption(item["caption"]),
                         duration=item["duration"],
                         width=item["width"],
                         height=item["height"],
@@ -779,3 +815,72 @@ async def upload_photo_albums(client, chat_id: int, image_paths: list[Path]):
                             await wait_for_chat_flood_cooldown(chat_id, min_gap=0.8)
                             await client.send_document(chat_id=chat_id, document=str(img))
                     break
+
+
+def _read_audio_tags_sync(file_path: Path) -> dict:
+    """Reads optional ID3/audio metadata using mutagen if installed."""
+    out = {"title": "", "performer": "", "duration": 0}
+    try:
+        import mutagen
+        mf = mutagen.File(str(file_path), easy=True)
+        if mf is None:
+            return out
+        if getattr(mf, "info", None) and getattr(mf.info, "length", None):
+            out["duration"] = int(round(mf.info.length))
+        tags = getattr(mf, "tags", None) or {}
+        if tags.get("title"):
+            out["title"] = str(tags["title"][0])
+        if tags.get("artist"):
+            out["performer"] = str(tags["artist"][0])
+    except Exception:
+        pass
+    return out
+
+
+async def upload_audio_file(
+    client,
+    chat_id: int,
+    file_path: Path,
+    caption: str = "",
+    title: str = "",
+    performer: str = "",
+    duration: int = 0,
+    custom_thumb: str = None,
+    progress_callback=None,
+):
+    """Uploads an audio/MP3 file with optional mutagen metadata and FloodWait Shield."""
+    if not file_path.exists() or file_path.stat().st_size == 0:
+        raise FileNotFoundError(f"Audio file missing or empty: {file_path}")
+
+    tags = await asyncio.to_thread(_read_audio_tags_sync, file_path)
+    final_title = title or tags["title"] or file_path.stem
+    final_performer = performer or tags["performer"] or ""
+    final_duration = duration or tags["duration"] or 0
+    if final_duration <= 0:
+        dur, _, _, _ = await get_video_metadata(file_path)
+        final_duration = max(0, dur)
+
+    thumb = str(custom_thumb) if (custom_thumb and Path(custom_thumb).exists()) else None
+    safe_cap = truncate_caption(caption)
+
+    async with _UPLOAD_SEMAPHORE:
+        for attempt in range(1, 4):
+            try:
+                await wait_for_chat_flood_cooldown(chat_id, min_gap=0.8)
+                return await client.send_audio(
+                    chat_id=chat_id,
+                    audio=str(file_path),
+                    caption=safe_cap,
+                    title=final_title,
+                    performer=final_performer or None,
+                    duration=final_duration or None,
+                    thumb=thumb,
+                    progress=progress_callback,
+                )
+            except (FloodWait, FloodPremiumWait) as fw:
+                register_chat_flood_wait(chat_id, float(getattr(fw, "value", 5) or 5))
+            except Exception as e:
+                if attempt == 3:
+                    raise
+                logger.warning(f"send_audio error ({e}), retrying...")
+                await asyncio.sleep(2.0)

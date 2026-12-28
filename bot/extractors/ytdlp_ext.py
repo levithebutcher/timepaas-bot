@@ -1,11 +1,21 @@
 import asyncio
 import logging
 import re
+import shutil
 from urllib.parse import urlparse
 import yt_dlp
 from bot.config import DEFAULT_USER_AGENT, COOKIES_FILE, VERIFY_SSL
 
 logger = logging.getLogger(__name__)
+
+
+def _detect_js_runtimes() -> dict:
+    """Detects installed JS runtime (deno preferred, node fallback) for YouTube EJS extraction."""
+    if shutil.which("deno"):
+        return {"deno": {}}
+    if shutil.which("node"):
+        return {"node": {}}
+    return {}
 
 
 def _ytdlp_extract_sync(url: str) -> dict:
@@ -40,6 +50,10 @@ def _ytdlp_extract_sync(url: str) -> dict:
     if COOKIES_FILE:
         ydl_opts["cookiefile"] = COOKIES_FILE
         logger.info(f"Loaded cookies file for yt-dlp: {COOKIES_FILE}")
+
+    js_rt = _detect_js_runtimes()
+    if js_rt:
+        ydl_opts["js_runtimes"] = js_rt
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:

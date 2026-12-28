@@ -1,5 +1,7 @@
 import asyncio
+import importlib.metadata
 import logging
+from logging.handlers import RotatingFileHandler
 import sys
 import argparse
 
@@ -14,23 +16,49 @@ if sys.platform != "win32":
 from pyrogram import Client, enums
 from bot.config import (
     API_ID, API_HASH, BOT_TOKEN, SESSION_STRING, TELEGRAM_DC_ID,
-    STREAMTAPE_LOGIN, STREAMTAPE_KEY, ROOT_DIR
+    STREAMTAPE_LOGIN, STREAMTAPE_KEY, ADMIN_IDS, ROOT_DIR
 )
 from bot.core.cleaner import clean_temp_directories
 from bot.core.aria2_manager import aria2_manager
 from bot.core.telegram_manager import TelegramManager, _filter_supported_client_kwargs, _disabled_link_preview
-from bot.core.queue_manager import queue_manager
+from bot.core.queue_manager import queue_manager, cancel_background_tasks
 from bot.database import init_db, set_dump_channel, get_dump_channel
 
-# Configure structured logging
+# Configure structured logging (console + rotating UTF-8 file)
+_LOG_DIR = ROOT_DIR / "logs"
+_LOG_DIR.mkdir(parents=True, exist_ok=True)
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     handlers=[
-        logging.StreamHandler(sys.stdout)
+        logging.StreamHandler(sys.stdout),
+        RotatingFileHandler(_LOG_DIR / "bot.log", maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"),
     ]
 )
+for _noisy in ("httpx", "httpcore"):
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
 logger = logging.getLogger("TimepassBot")
+
+
+def _log_startup_environment_warnings():
+    """Warns on misconfigured admin auth or conflicting pyrogram-family packages."""
+    if not ADMIN_IDS:
+        logger.warning(
+            "ADMIN_IDS is empty! Bot is running in FAIL-CLOSED mode (all commands denied). "
+            "Set ADMIN_IDS=<your_telegram_user_id> in .env."
+        )
+    installed_forks = []
+    for pkg in ("kurigram", "wzgram", "pyrogram", "pyrofork"):
+        try:
+            ver = importlib.metadata.version(pkg)
+            installed_forks.append(f"{pkg}=={ver}")
+        except importlib.metadata.PackageNotFoundError:
+            pass
+    if len(installed_forks) > 1:
+        logger.warning(
+            f"Conflicting pyrogram-namespace packages detected in same venv: {', '.join(installed_forks)}. "
+            "Keep only one (e.g. uninstall legacy 'pyrogram') to prevent import shadowing."
+        )
 
 # Production Telegram DC IP Addresses
 DC_ADDRESSES = {
@@ -129,6 +157,7 @@ async def run_app(dump_cli=None):
     """Main async application loop."""
     logger.info("Initializing database...")
     await init_db()
+    _log_startup_environment_warnings()
 
     if dump_cli:
         logger.info(f"Setting Dump Channel from command line argument: {dump_cli}")
@@ -173,6 +202,7 @@ async def run_app(dump_cli=None):
             )
         raise
     finally:
+        await cancel_background_tasks()
         await TelegramManager.stop_user()
         await aria2_manager.close()
 

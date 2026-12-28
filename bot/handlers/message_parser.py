@@ -30,7 +30,7 @@ except ImportError:
 from bot.config import MAX_USER_TASKS
 from bot.handlers.commands import is_authorized
 from bot.core.progress import safe_reply_text
-from bot.core.queue_manager import queue_manager, DownloadTask
+from bot.core.queue_manager import queue_manager, DownloadTask, spawn_task
 from bot.core.sorter import natural_sort_urls
 
 logger = logging.getLogger(__name__)
@@ -194,13 +194,14 @@ async def process_submitted_urls(client: Client, message: Message, target_text: 
             user_msg_id=getattr(message, "id", 0)
         )
 
-        asyncio.create_task(
+        spawn_task(
             queue_manager.process_album_pipeline(
                 client=client,
                 batch=batch,
                 urls=clean_urls,
                 status_msg_id=status_msg_id
-            )
+            ),
+            name=f"album:{batch_id[:8]}"
         )
         return
 
@@ -276,6 +277,63 @@ async def album_command_handler(client: Client, message: Message):
         return
 
     await process_submitted_urls(client, message, target_text, is_album=True)
+
+
+@Client.on_message(filters.command(["mp3", "audio"]) & filters.private)
+async def mp3_command_handler(client: Client, message: Message):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else message.chat.id
+    if not is_authorized(user_id):
+        await message.reply_text("⛔ <b>Access Denied.</b> You are not authorized to use this bot.")
+        return
+
+    target_text = message.text or message.caption or ""
+    if message.reply_to_message:
+        replied_text = message.reply_to_message.text or message.reply_to_message.caption or ""
+        if replied_text:
+            target_text += "\n" + replied_text
+
+    raw_urls = URL_REGEX.findall(target_text)
+    if not raw_urls:
+        await message.reply_text(
+            "🎵 <b>MP3 Audio Mode Usage:</b>\n\n"
+            "<code>/mp3 &lt;url&gt;</code>\n"
+            "Or reply to any video/music link with <code>/mp3</code>."
+        )
+        return
+
+    url = raw_urls[0][0] if isinstance(raw_urls[0], tuple) else raw_urls[0]
+    if not url.startswith(("http://", "https://")):
+        url = "http://" + url
+
+    batch_id = str(uuid.uuid4())
+    task_id = str(uuid.uuid4())
+    queue_manager.register_batch(
+        batch_id=batch_id,
+        chat_id=message.chat.id,
+        user_id=user_id,
+        total_count=1,
+        is_album=False,
+        user_msg_id=getattr(message, "id", 0),
+    )
+    reply_markup = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🛑 Cancel Task", callback_data=f"cancel:{task_id}")]
+    ]) if InlineKeyboardMarkup and InlineKeyboardButton else None
+    status_msg = await safe_reply_text(
+        message,
+        f"<blockquote>🎵 <b>MP3 AUDIO QUEUE</b>\n🔗 <code>{html.escape(url[:45])}...</code>\n⏳ <i>Queued for audio extraction...</i></blockquote>",
+        reply_markup=reply_markup,
+    )
+    status_msg_id = getattr(status_msg, "id", 0) or 0
+    task = DownloadTask(
+        id=task_id,
+        user_id=user_id,
+        chat_id=message.chat.id,
+        url=url,
+        status_msg_id=status_msg_id,
+        batch_id=batch_id,
+        audio_only=True,
+    )
+    await queue_manager.enqueue_task(task)
 
 
 @Client.on_message((filters.text | filters.caption) & filters.private & ~filters.regex(r"^/"))

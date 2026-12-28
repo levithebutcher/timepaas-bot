@@ -3,6 +3,7 @@ import asyncio
 import logging
 from pathlib import Path
 from bot.config import MAX_SPLIT_SIZE_BYTES
+from bot.core.cleaner import terminate_proc
 
 try:
     from natsort import natsorted
@@ -33,8 +34,7 @@ async def get_video_duration(file_path: Path) -> float:
         try:
             stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+            await terminate_proc(proc)
             logger.warning(f"ffprobe duration timed out for {file_path}")
             return 0.0
         if proc.returncode == 0:
@@ -89,7 +89,7 @@ async def split_video_file(file_path: Path, target_part_size: int = SAFE_SPLIT_L
         "-segment_time", str(calc_segment_duration),
         "-reset_timestamps", "1",
         "-avoid_negative_ts", "make_zero",
-        "-movflags", "+faststart",
+        "-segment_format_options", "movflags=+faststart",
         str(out_pattern)
     ]
 
@@ -102,8 +102,7 @@ async def split_video_file(file_path: Path, target_part_size: int = SAFE_SPLIT_L
         try:
             _, stderr = await asyncio.wait_for(proc.communicate(), timeout=600.0)
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+            await terminate_proc(proc)
             raise TimeoutError("FFmpeg segment muxer timed out after 600s")
 
         # Collect generated parts matching the pattern
@@ -162,8 +161,7 @@ async def split_video_file(file_path: Path, target_part_size: int = SAFE_SPLIT_L
             try:
                 await asyncio.wait_for(proc.communicate(), timeout=300.0)
             except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
+                await terminate_proc(proc)
                 logger.error(f"Fallback cut part {i+1} timed out for {file_path.name}")
                 continue
             if part_path.exists() and 0 < part_path.stat().st_size <= target_part_size:

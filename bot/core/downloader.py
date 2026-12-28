@@ -11,7 +11,7 @@ import aiofiles
 from bot.config import DEFAULT_USER_AGENT, ARIA2_CONNECTIONS, COOKIES_FILE, VERIFY_SSL
 
 _GALLERY_CONFIG_LOCK = threading.Lock()
-from bot.core.cleaner import check_free_disk_space
+from bot.core.cleaner import check_free_disk_space, terminate_proc
 from bot.core.aria2_manager import aria2_manager
 
 try:
@@ -22,13 +22,23 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+_WIN_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
 def sanitize_filename(name: str, default: str = "downloaded_media.mp4") -> str:
-    """Sanitizes filename for cross-platform filesystem safety."""
+    """Sanitizes filename for cross-platform (including Windows reserved names) filesystem safety."""
     if not name:
         return default
     clean = re.sub(r'[\x00-\x1f\x7f-\x9f\\/:*?"<>|]', '_', str(name)).strip('. ')
     if not clean:
         return default
+    stem = clean.split(".", 1)[0].upper()
+    if stem in _WIN_RESERVED_NAMES:
+        clean = f"_{clean}"
     return clean
 
 
@@ -236,7 +246,7 @@ async def _download_via_aria2(
     try:
         while proc.returncode is None:
             if cancel_event and cancel_event.is_set():
-                proc.kill()
+                await terminate_proc(proc)
                 reader_task.cancel()
                 target_path.unlink(missing_ok=True)
                 aria2_control_file.unlink(missing_ok=True)
@@ -262,16 +272,14 @@ async def _download_via_aria2(
         return False
 
     except asyncio.CancelledError:
-        if proc.returncode is None:
-            proc.kill()
+        await terminate_proc(proc)
         reader_task.cancel()
         target_path.unlink(missing_ok=True)
         aria2_control_file.unlink(missing_ok=True)
         raise
     except Exception as e:
         logger.warning(f"aria2c execution error: {e}")
-        if proc.returncode is None:
-            proc.kill()
+        await terminate_proc(proc)
         reader_task.cancel()
         target_path.unlink(missing_ok=True)
         aria2_control_file.unlink(missing_ok=True)
@@ -986,7 +994,7 @@ async def download_m3u8_stream(
     try:
         while proc.returncode is None:
             if cancel_event and cancel_event.is_set():
-                proc.kill()
+                await terminate_proc(proc)
                 raise asyncio.CancelledError("M3U8 download cancelled by user.")
             await asyncio.sleep(2)
             if target_path.exists() and progress_callback:
@@ -1033,8 +1041,7 @@ async def download_m3u8_stream(
             raise RuntimeError(f"FFmpeg m3u8 download exited with code {proc.returncode}")
 
     except asyncio.CancelledError:
-        if proc.returncode is None:
-            proc.kill()
+        await terminate_proc(proc)
         raise
 
     return target_path
@@ -1117,6 +1124,10 @@ async def download_ytdlp_media(
         }
         if COOKIES_FILE:
             ydl_opts["cookiefile"] = COOKIES_FILE
+        if shutil.which("deno"):
+            ydl_opts["js_runtimes"] = {"deno": {}}
+        elif shutil.which("node"):
+            ydl_opts["js_runtimes"] = {"node": {}}
 
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
@@ -1213,3 +1224,89 @@ async def download_gallery_dl(
         "others": others,
         "directory": target_dir,
     }
+
+
+async def download_audio_mp3(
+    url: str,
+    target_dir: Path,
+    progress_callback=None,
+    cancel_event: asyncio.Event = None,
+) -> tuple[Path, dict]:
+    """
+    Extracts best audio from a supported media URL and converts to MP3 via yt-dlp + FFmpeg.
+    Returns (mp3_path, metadata_dict).
+    """
+    if not check_free_disk_space():
+        raise RuntimeError("Insufficient disk space on host machine.")
+
+    if not shutil.which("ffmpeg"):
+        raise RuntimeError("FFmpeg is required for MP3 conversion but was not found on PATH.")
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    loop = asyncio.get_running_loop()
+    meta: dict = {"title": "", "performer": "", "duration": 0}
+
+    def _sync_audio():
+        import time
+        import yt_dlp
+
+        last_cb = 0.0
+
+        def _p_hook(d):
+            nonlocal last_cb
+            if cancel_event and cancel_event.is_set():
+                raise Exception("Download cancelled by user.")
+            if progress_callback and d.get("status") == "downloading":
+                now = time.monotonic()
+                if now - last_cb >= 2.0:
+                    last_cb = now
+                    dl_b = d.get("downloaded_bytes", 0) or 0
+                    tot_b = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                    if dl_b > 0:
+                        try:
+                            asyncio.run_coroutine_threadsafe(progress_callback(dl_b, tot_b), loop)
+                        except Exception:
+                            pass
+
+        ydl_opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "format": "bestaudio/best",
+            "outtmpl": str(target_dir / "%(title).80s.%(ext)s"),
+            "nocheckcertificate": not VERIFY_SSL,
+            "geo_bypass": True,
+            "postprocessors": [
+                {
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "192",
+                }
+            ],
+            "progress_hooks": [_p_hook],
+        }
+        if COOKIES_FILE:
+            ydl_opts["cookiefile"] = COOKIES_FILE
+        if shutil.which("deno"):
+            ydl_opts["js_runtimes"] = {"deno": {}}
+        elif shutil.which("node"):
+            ydl_opts["js_runtimes"] = {"node": {}}
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            if isinstance(info, dict):
+                if info.get("entries"):
+                    info = info["entries"][0] or info
+                meta["title"] = info.get("title") or ""
+                meta["performer"] = info.get("artist") or info.get("uploader") or ""
+                meta["duration"] = int(round(info.get("duration") or 0))
+
+    await asyncio.to_thread(_sync_audio)
+
+    mp3s = natsorted((p for p in target_dir.glob("*.mp3") if p.is_file() and p.stat().st_size > 0), key=lambda p: p.name)
+    if mp3s:
+        return mp3s[0], meta
+    # Fallback to any produced audio container
+    for p in natsorted((f for f in target_dir.iterdir() if f.is_file() and f.stat().st_size > 0), key=lambda p: p.name):
+        if p.suffix.lower() not in (".part", ".ytdl"):
+            return p, meta
+    raise RuntimeError("MP3 extraction finished without producing an audio file.")

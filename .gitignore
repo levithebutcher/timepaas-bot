@@ -15,6 +15,7 @@ Timepass_Bot_Colab.ipynb
 # Downloads and Temporary Files
 downloads/
 data/
+logs/
 temp/
 extracted/
 *.log

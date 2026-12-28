@@ -70,3 +70,21 @@ async def async_remove_path(path: Path):
                 await asyncio.to_thread(shutil.rmtree, p, ignore_errors=True)
     except Exception as e:
         logger.warning(f"Failed to async-remove {path}: {e}")
+
+
+async def terminate_proc(proc: asyncio.subprocess.Process, grace: float = 3.0) -> None:
+    """Safely terminates a subprocess and always awaits exit to avoid Windows file-handle locks."""
+    if proc is None or proc.returncode is not None:
+        return
+    try:
+        proc.terminate()
+        await asyncio.wait_for(proc.wait(), timeout=grace)
+    except (asyncio.TimeoutError, ProcessLookupError, OSError):
+        try:
+            proc.kill()
+        except (ProcessLookupError, OSError):
+            pass
+        try:
+            await proc.wait()
+        except Exception:
+            pass

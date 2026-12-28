@@ -95,7 +95,7 @@ class FloodWaitShieldTests(unittest.TestCase):
     def test_wait_for_chat_flood_cooldown_waits_and_clears(self):
         async def run_test():
             cid = 991003
-            _CHAT_FLOOD_UNTIL[cid] = time.time() + 0.2
+            _CHAT_FLOOD_UNTIL[cid] = time.monotonic() + 0.2
             t0 = time.monotonic()
             await wait_for_chat_flood_cooldown(cid, min_gap=0.0)
             elapsed = time.monotonic() - t0
@@ -146,7 +146,7 @@ class FloodWaitShieldTests(unittest.TestCase):
             self.assertTrue(is_chat_in_recovery(cid))
 
             # Simulate cooldown expiring later -> Strike 2 escalates buffer (+40% = 8s+)
-            _CHAT_FLOOD_UNTIL[cid] = time.time() - 1.0
+            _CHAT_FLOOD_UNTIL[cid] = time.monotonic() - 1.0
             wait_2 = register_chat_flood_wait(cid, 20)
             self.assertGreaterEqual(wait_2, 28.5)
             self.assertGreater(wait_2, wait_1)
@@ -160,8 +160,8 @@ class FloodWaitShieldTests(unittest.TestCase):
             self.assertTrue(ok1)
 
             # Simulate 2.5s passing (normally >2.0s would pass, but Recovery Mode enforces 6.0s!)
-            _CHAT_LAST_EDIT_TIME[cid] = time.time() - 2.5
-            _LAST_UPDATE_TIMES[f"{cid}:11"] = time.time() - 5.0
+            _CHAT_LAST_EDIT_TIME[cid] = time.monotonic() - 2.5
+            _LAST_UPDATE_TIMES[f"{cid}:11"] = time.monotonic() - 5.0
             ok2 = await safe_edit_status_text(client, cid, 11, "<b>Recovery Edit 2</b>", force=False)
             self.assertFalse(ok2)
             self.assertEqual(client.edit_message_text.call_count, 1)
