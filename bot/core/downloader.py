@@ -13,6 +13,7 @@ from bot.config import DEFAULT_USER_AGENT, ARIA2_CONNECTIONS, COOKIES_FILE, VERI
 _GALLERY_CONFIG_LOCK = threading.Lock()
 from bot.core.cleaner import check_free_disk_space, terminate_proc
 from bot.core.aria2_manager import aria2_manager
+from bot.core.engine import butcher_engine
 
 try:
     from natsort import natsorted
@@ -474,14 +475,8 @@ async def download_direct_stream(
             req_headers["Range"] = f"bytes={existing_size}-"
 
         try:
-            connector = aiohttp.TCPConnector(limit=0, enable_cleanup_closed=True)
-            async with aiohttp.ClientSession(
-                timeout=timeout,
-                headers=req_headers,
-                connector=connector,
-                read_bufsize=2 * 1024 * 1024
-            ) as session:
-                async with session.get(url) as response:
+            session = await butcher_engine.get_http_session()
+            async with session.get(url, headers=req_headers) as response:
                     if response.status not in (200, 206):
                         if response.status == 416:
                             # Range not satisfiable; validate local file before treating as complete

@@ -385,9 +385,12 @@ class QueueManager:
             prompt_msg = await client.send_message(
                 chat_id=task.chat_id,
                 text=(
-                    f"📦 <b>Large Image Archive Detected!</b>\n"
-                    f"File: <code>{html.escape(filename)}</code> contains <b>{count} images</b>.\n\n"
-                    f"Kripya option choose karein ki aapko ye images kaise chahiye (60s timer):"
+                    f"<blockquote>"
+                    f"╭─ 📦 <b>BUTCHER ARCHIVE INSPECTOR</b>\n"
+                    f"├─ 📁 <code>{html.escape(filename)}</code>\n"
+                    f"├─ 🖼️ <b>Detected:</b> {count} images\n"
+                    f"╰─ ⏱ <i>Select delivery format (60s auto-select):</i>"
+                    f"</blockquote>"
                 ),
                 reply_markup=keyboard
             )
@@ -1410,10 +1413,10 @@ class QueueManager:
             return
 
         header = [
-            "<blockquote>🏁 <b>Batch Processing Report</b>",
-            f"✅ <b>Finished:</b> {batch.done_count}",
-            f"❌ <b>Failed:</b> {batch.failed_count}",
-            f"🚫 <b>Cancelled:</b> {batch.cancelled_count}"
+            "<blockquote>╭─ 🏁 <b>BUTCHER MISSION REPORT</b>",
+            f"├─ ✅ <b>Delivered:</b> {batch.done_count}",
+            f"├─ ❌ <b>Failed:</b> {batch.failed_count}",
+            f"╰─ 🚫 <b>Aborted:</b> {batch.cancelled_count}</blockquote>"
         ]
 
         messages_to_send = []
@@ -1421,34 +1424,40 @@ class QueueManager:
         current_length = sum(len(line) + 1 for line in current_chunk)
 
         if batch.failed_urls:
-            current_chunk.append("\n<b>Failed Links:</b>")
-            current_length += 16
+            current_chunk.append("<blockquote expandable><b>Failed Targets (tap to expand):</b>")
+            current_length += 55
             for url, err in batch.failed_urls:
                 safe_url = html.escape(str(url))
                 safe_err = html.escape(str(err).replace("\n", " ")[:60])
-                line = f"• <code>{safe_url}</code> — <i>{safe_err}</i>"
+                line = f"▸ <code>{safe_url}</code> — <i>{safe_err}</i>"
                 if current_length + len(line) + 1 > 3500:
                     current_chunk.append("</blockquote>")
                     messages_to_send.append("\n".join(current_chunk))
-                    current_chunk = [f"<blockquote><b>Failed Links (Continued):</b>\n{line}"]
+                    current_chunk = [f"<blockquote expandable><b>Failed Targets (Continued):</b>\n{line}"]
                     current_length = len(current_chunk[0])
                 else:
                     current_chunk.append(line)
                     current_length += len(line) + 1
-
-        if current_chunk:
             if not current_chunk[-1].endswith("</blockquote>"):
                 current_chunk.append("</blockquote>")
+
+        if current_chunk:
             messages_to_send.append("\n".join(current_chunk))
 
         retry_markup = None
-        if batch.failed_urls and InlineKeyboardMarkup and InlineKeyboardButton:
-            failed_only = [str(u) for u, _ in batch.failed_urls if u]
-            if failed_only:
-                rid = self.store_retry_urls(batch.user_id, failed_only, is_album=batch.is_album)
-                retry_markup = InlineKeyboardMarkup([
-                    [InlineKeyboardButton(f"🔁 Retry Failed ({len(failed_only)})", callback_data=f"retry:{rid}")]
-                ])
+        if InlineKeyboardMarkup and InlineKeyboardButton:
+            btn_rows = []
+            if batch.failed_urls:
+                failed_only = [str(u) for u, _ in batch.failed_urls if u]
+                if failed_only:
+                    rid = self.store_retry_urls(batch.user_id, failed_only, is_album=batch.is_album)
+                    btn_rows.append([
+                        InlineKeyboardButton(f"🔁 Retry Failed ({len(failed_only)})", callback_data=f"retry:{rid}"),
+                        InlineKeyboardButton("🎛️ Hub", callback_data="nav:hub"),
+                    ])
+            if not btn_rows:
+                btn_rows.append([InlineKeyboardButton("🎛️ Hub", callback_data="nav:hub")])
+            retry_markup = InlineKeyboardMarkup(btn_rows)
 
         for idx_msg, msg_text in enumerate(messages_to_send):
             for attempt in range(3):

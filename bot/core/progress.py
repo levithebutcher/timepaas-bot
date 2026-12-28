@@ -454,17 +454,22 @@ async def update_status_message(
     if is_chat_flood_limited(chat_id):
         return
 
-    # Calculate speed, elapsed & ETA
+    # Calculate rolling 5s EMA speed & ETA via ButcherEngine
+    from bot.core.engine import butcher_engine
     speed_str = "0 B/s"
     eta_str = "00:00"
-    if start_time and current > 0:
-        elapsed = now - start_time
-        if elapsed > 0:
-            speed = current / elapsed
+    if current > 0:
+        speed, eta = butcher_engine.record_progress(
+            task_id=task_id,
+            current_bytes=current,
+            total_bytes=total,
+            start_time=start_time,
+            now=now,
+        )
+        if speed > 0:
             speed_str = f"{format_size(int(speed))}/s"
-            if total > current and speed > 0:
-                eta = (total - current) / speed
-                eta_str = format_time(eta)
+        if eta > 0:
+            eta_str = format_time(eta)
 
     bar = generate_bar(current, total, length=10)
     curr_str = format_size(current)
@@ -475,14 +480,15 @@ async def update_status_message(
         display_name = "Media File"
     safe_name = html.escape(display_name)
 
-    mode_tag = "🎞 <b>Album Mode</b>" if is_album else "🎥 <b>Video Player</b>"
+    mode_tag = "🎞 <b>PACK</b>" if is_album else "🎬 <b>STREAM</b>"
+    safe_action = html.escape(str(action)) if action else "Processing..."
     text = (
         f"<blockquote>"
-        f"⚡ <b>TIMEPASS LEECH</b> • {mode_tag}\n"
-        f"📁 <code>{safe_name}</code>\n"
-        f"📊 <code>{bar}</code>\n"
-        f"💾 <b>{curr_str}</b> / {total_str} • ⚡ <b>{speed_str}</b> • ⏱ <b>{eta_str}</b>\n"
-        f"🔄 {action}"
+        f"╭─ ⚡ <b>BUTCHER STUDIO</b> • {mode_tag}\n"
+        f"├─ 📁 <code>{safe_name}</code>\n"
+        f"├─ 📊 <code>{bar}</code>\n"
+        f"├─ 💾 <b>{curr_str}</b> / {total_str} • ⚡ <b>{speed_str}</b> • ⏱ <b>{eta_str}</b>\n"
+        f"╰─ 🔄 <i>{safe_action}</i>"
         f"</blockquote>"
     )
 
@@ -498,7 +504,10 @@ async def update_status_message(
     if info_row:
         buttons.append(info_row)
 
-    buttons.append([InlineKeyboardButton("🛑 Cancel Task", callback_data=f"cancel:{task_id}")])
+    buttons.append([
+        InlineKeyboardButton("🛑 Abort", callback_data=f"cancel:{task_id}"),
+        InlineKeyboardButton("🎛️ Hub", callback_data="nav:hub"),
+    ])
     reply_markup = InlineKeyboardMarkup(buttons) if InlineKeyboardMarkup and InlineKeyboardButton else None
 
     await safe_edit_status_text(
@@ -552,16 +561,16 @@ async def update_album_pipeline_dashboard(
             bar = generate_bar(cb, tb, length=8)
             pct = (cb / tb * 100.0)
             up_text = (
-                f"📤 <b>Uploading:</b> Album {alb_num}/{total_albums} • <code>{safe_fn}</code>\n"
-                f"  └ <code>{bar}</code> {pct:.1f}% ({format_size(cb)} / {format_size(tb)}) • ⚡ {sp}"
+                f"📤 <b>DISPATCH</b> • Pack {alb_num}/{total_albums} • <code>{safe_fn}</code>\n"
+                f"  ╰ <code>{bar}</code> {pct:.1f}% ({format_size(cb)} / {format_size(tb)}) • ⚡ {sp}"
             )
         else:
-            up_text = f"📤 <b>Uploading:</b> Album {alb_num}/{total_albums} ({alb_cnt} videos) • <i>{alb_status}</i>"
+            up_text = f"📤 <b>DISPATCH</b> • Pack {alb_num}/{total_albums} ({alb_cnt} items) • <i>{alb_status}</i>"
     else:
         if uploaded_albums >= total_albums and total_albums > 0:
-            up_text = "📤 <b>Uploading:</b> ✅ <i>All albums uploaded!</i>"
+            up_text = "📤 <b>DISPATCH</b> • ✅ <i>All packs delivered!</i>"
         else:
-            up_text = "📤 <b>Uploading:</b> <i>Waiting for downloads...</i>"
+            up_text = "📤 <b>DISPATCH</b> • <i>Standby for ingest...</i>"
 
     # Download section
     if current_dl:
@@ -569,7 +578,7 @@ async def update_album_pipeline_dashboard(
             active_list = current_dl["active_list"]
             pack_tot = current_dl.get("chunk_total", len(active_list))
             completed_in_pack = current_dl.get("completed_in_pack", 0)
-            lines = [f"📥 <b>Downloading:</b> Pack [{completed_in_pack}/{pack_tot}]"]
+            lines = [f"📥 <b>INGEST</b> • Batch [{completed_in_pack}/{pack_tot}]"]
             if active_list:
                 for dl_item in active_list[:4]:
                     fn = dl_item.get("file_name", "Media")
@@ -585,13 +594,13 @@ async def update_album_pipeline_dashboard(
                     tot_s = format_size(tb) if tb > 0 else "..."
                     if tb > 0:
                         lines.append(
-                            f"• <code>{safe_fn}</code>\n"
-                            f"  └ <code>{bar}</code> {pct:.1f}% ({format_size(cb)} / {tot_s}) • ⚡ {sp}"
+                            f"  ▸ <code>{safe_fn}</code>\n"
+                            f"    ╰ <code>{bar}</code> {pct:.1f}% ({format_size(cb)} / {tot_s}) • ⚡ {sp}"
                         )
                     else:
-                        lines.append(f"• <code>{safe_fn}</code> — <i>{sp}</i>")
+                        lines.append(f"  ▸ <code>{safe_fn}</code> — <i>{sp}</i>")
             else:
-                lines.append("• <i>Finalizing pack...</i>")
+                lines.append("  ▸ <i>Finalizing batch...</i>")
             dl_text = "\n".join(lines)
         else:
             file_name = current_dl.get("file_name", "Media")
@@ -605,25 +614,25 @@ async def update_album_pipeline_dashboard(
             bar = generate_bar(curr_b, tot_b, length=8)
             pct = (curr_b / tot_b * 100.0) if tot_b > 0 else 0.0
             dl_text = (
-                f"📥 <b>Downloading:</b> <code>{safe_name}</code>\n"
-                f"  └ <code>{bar}</code> {pct:.1f}% ({format_size(curr_b)} / {format_size(tot_b)}) • ⚡ {speed} • ⏱ {eta}"
+                f"📥 <b>INGEST</b> • <code>{safe_name}</code>\n"
+                f"  ╰ <code>{bar}</code> {pct:.1f}% ({format_size(curr_b)} / {format_size(tot_b)}) • ⚡ {speed} • ⏱ {eta}"
             )
     else:
         if completed_files >= total_files and total_files > 0:
-            dl_text = "📥 <b>Downloading:</b> ✅ <i>All completed!</i>"
+            dl_text = "📥 <b>INGEST</b> • ✅ <i>All items fetched!</i>"
         else:
-            dl_text = "📥 <b>Downloading:</b> <i>Preparing next pack...</i>"
+            dl_text = "📥 <b>INGEST</b> • <i>Preparing next batch...</i>"
 
     overall_pct = (completed_files / total_files * 100.0) if total_files > 0 else 0.0
     overall_bar = generate_bar(completed_files, total_files, length=10)
 
     text = (
         f"<blockquote>"
-        f"🎬 <b>ALBUM PIPELINE</b> • <b>{completed_files}/{total_files} Done</b> ({overall_pct:.0f}%)\n"
-        f"📊 <code>{overall_bar}</code>\n\n"
+        f"╭─ 🎬 <b>BUTCHER MEDIA PACK</b> • <b>{completed_files}/{total_files}</b> ({overall_pct:.0f}%)\n"
+        f"╰─ 📊 <code>{overall_bar}</code>\n\n"
         f"{dl_text}\n\n"
         f"{up_text}\n\n"
-        f"🎞 <b>Albums:</b> {uploaded_albums}/{total_albums} • 💾 <b>Disk:</b> {free_gb:.1f} GB Free"
+        f"🎞 <b>Packs:</b> {uploaded_albums}/{total_albums} • 💾 <b>Disk:</b> {free_gb:.1f} GB Free"
         f"</blockquote>"
     )
 
@@ -633,7 +642,10 @@ async def update_album_pipeline_dashboard(
             InlineKeyboardButton(f"💾 {free_gb:.1f} GB Free", callback_data=f"hud:batch_disk:{batch_id}"),
             InlineKeyboardButton(f"🎞 {uploaded_albums}/{total_albums}", callback_data=f"hud:batch_albs:{batch_id}")
         ],
-        [InlineKeyboardButton("🛑 Cancel Entire Album", callback_data=f"cancel_batch:{batch_id}")]
+        [
+            InlineKeyboardButton("🛑 Abort Pack", callback_data=f"cancel_batch:{batch_id}"),
+            InlineKeyboardButton("🎛️ Hub", callback_data="nav:hub"),
+        ]
     ]
     reply_markup = InlineKeyboardMarkup(alb_buttons) if InlineKeyboardMarkup and InlineKeyboardButton else None
 
@@ -676,13 +688,17 @@ def render_global_status_text(
     if not active_tasks:
         text = (
             "<blockquote>"
-            "📭 <b>NO ACTIVE TASKS</b>\n"
-            "All queues are clear. Send links to start downloading!"
+            "╭─ 📡 <b>BUTCHER RADAR</b>\n"
+            "├─ 🟢 <b>Status:</b> Idle — All queues clear\n"
+            "╰─ 💡 <i>Drop any link or forward a post to launch!</i>"
             f"{sys_info}"
             "</blockquote>"
         )
         markup = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🔄 Refresh", callback_data="status:refresh:0")]
+            [
+                InlineKeyboardButton("🔄 Refresh", callback_data="status:refresh:0"),
+                InlineKeyboardButton("🎛️ Hub", callback_data="nav:hub"),
+            ]
         ]) if InlineKeyboardMarkup and InlineKeyboardButton else None
         return text, markup
 
@@ -706,22 +722,23 @@ def render_global_status_text(
             bar = generate_bar(curr, tot, length=8)
             sp_s = f"{format_size(int(sp))}/s" if sp > 0 else "N/A"
             items.append(
-                f"<b>[{idx:02d}]</b> <code>{safe_fn}</code> • <i>{t.status}</i>\n"
-                f"  └ <code>{bar}</code> ({format_size(curr)}/{format_size(tot)}) • ⚡ {sp_s}"
+                f"▸ <b>[{idx:02d}]</b> <code>{safe_fn}</code> • <i>{t.status}</i>\n"
+                f"  ╰ <code>{bar}</code> ({format_size(curr)}/{format_size(tot)}) • ⚡ {sp_s}"
             )
         elif curr > 0:
             sp_s = f"{format_size(int(sp))}/s" if sp > 0 else "N/A"
             items.append(
-                f"<b>[{idx:02d}]</b> <code>{safe_fn}</code> • <i>{t.status}</i>\n"
-                f"  └ 💾 {format_size(curr)} • ⚡ {sp_s}"
+                f"▸ <b>[{idx:02d}]</b> <code>{safe_fn}</code> • <i>{t.status}</i>\n"
+                f"  ╰ 💾 {format_size(curr)} • ⚡ {sp_s}"
             )
         else:
-            items.append(f"<b>[{idx:02d}]</b> <code>{t.id[:8]}</code> — <i>{t.status}</i>\n  <code>{html.escape(t.url[:40])}</code>")
+            items.append(f"▸ <b>[{idx:02d}]</b> <code>{t.id[:8]}</code> — <i>{t.status}</i>\n  <code>{html.escape(t.url[:40])}</code>")
 
-    page_badge = f" (Page {page + 1}/{total_pages})" if total_pages > 1 else ""
+    page_badge = f" • Page {page + 1}/{total_pages}" if total_pages > 1 else ""
     text = (
         f"<blockquote>"
-        f"📊 <b>ACTIVE QUEUE ({total_tasks} Tasks){page_badge}</b>\n\n"
+        f"╭─ 📡 <b>BUTCHER RADAR</b> • <b>{total_tasks} Active</b>{page_badge}\n"
+        f"╰─ Live Pipeline Telemetry\n\n"
         + "\n\n".join(items)
         + f"{sys_info}"
         f"</blockquote>"
@@ -737,7 +754,17 @@ def render_global_status_text(
             nav_row.append(InlineKeyboardButton("Next ➡️", callback_data=f"status:page:{page + 1}"))
         buttons.append(nav_row)
     else:
-        buttons.append([InlineKeyboardButton("🔄 Refresh", callback_data=f"status:refresh:{page}")])
+        buttons.append([
+            InlineKeyboardButton("🔄 Refresh", callback_data=f"status:refresh:{page}"),
+            InlineKeyboardButton("🎛️ Hub", callback_data="nav:hub"),
+            InlineKeyboardButton("🛑 Abort All", callback_data="nav:abortall"),
+        ])
+
+    if total_pages > 1:
+        buttons.append([
+            InlineKeyboardButton("🎛️ Hub", callback_data="nav:hub"),
+            InlineKeyboardButton("🛑 Abort All", callback_data="nav:abortall"),
+        ])
 
     markup = InlineKeyboardMarkup(buttons) if InlineKeyboardMarkup and InlineKeyboardButton else None
     return text, markup

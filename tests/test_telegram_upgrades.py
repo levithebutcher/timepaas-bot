@@ -100,13 +100,54 @@ class TelegramUpgradesTests(unittest.TestCase):
                 with patch.object(database, "DATABASE_PATH", tmp_db):
                     await database.init_db()
                     text, markup = await render_settings_panel(42)
-                    self.assertIn("BOT SETTINGS PANEL", text)
+                    self.assertIn("BUTCHER CONTROL DECK", text)
                     if markup is not None:
                         for row in markup.inline_keyboard:
                             for btn in row:
                                 self.assertLessEqual(len(btn.callback_data.encode("utf-8")), 64)
 
+                    from bot.handlers.commands import (
+                        render_hub_panel,
+                        render_health_panel,
+                        render_help_panel,
+                        render_engine_panel,
+                    )
+                    for fn in (render_hub_panel(42), render_health_panel(), render_engine_panel()):
+                        t, m = await fn
+                        self.assertIn("<blockquote>", t)
+                        if m is not None:
+                            for row in m.inline_keyboard:
+                                for btn in row:
+                                    self.assertLessEqual(len(btn.callback_data.encode("utf-8")), 64)
+                    ht, hm = render_help_panel()
+                    self.assertIn("<blockquote expandable>", ht)
+                    if hm is not None:
+                        for row in hm.inline_keyboard:
+                            for btn in row:
+                                self.assertLessEqual(len(btn.callback_data.encode("utf-8")), 64)
+
         asyncio.run(run_settings())
+
+    def test_butcher_engine_profiles_and_ema(self):
+        from bot.core.engine import ButcherEngine, ENGINE_PROFILES
+
+        eng = ButcherEngine()
+        self.assertEqual(eng.profile.key, "turbo")
+        self.assertEqual(eng.profile.aria2_splits, 16)
+
+        for key in ("balanced", "stealth", "turbo"):
+            prof = eng.set_profile(key)
+            self.assertEqual(prof, ENGINE_PROFILES[key])
+
+        # Rolling EMA speed & ETA
+        sp1, eta1 = eng.record_progress("t1", 1_000_000, total_bytes=10_000_000, start_time=100.0, now=101.0)
+        self.assertGreater(sp1, 0)
+        self.assertGreater(eta1, 0)
+        sp2, eta2 = eng.record_progress("t1", 5_000_000, total_bytes=10_000_000, start_time=100.0, now=102.0)
+        self.assertGreater(sp2, sp1)
+        self.assertGreater(eta2, 0)
+        eng.clear_task("t1")
+        self.assertEqual(eng.get_telemetry()["tracked_streams"], 0)
 
 
 if __name__ == "__main__":

@@ -172,13 +172,16 @@ async def process_submitted_urls(client: Client, message: Message, target_text: 
         batch_id = str(uuid.uuid4())
         status_text = (
             f"<blockquote>"
-            f"🎬 <b>VIDEO ALBUM QUEUE</b>\n"
-            f"📦 <b>Accepted:</b> {len(clean_urls)} video links\n"
-            f"⏳ <i>Starting download & upload pipeline...</i>"
+            f"╭─ 🎬 <b>BUTCHER MEDIA PACK</b>\n"
+            f"├─ 📦 <b>Queued:</b> {len(clean_urls)} media links\n"
+            f"╰─ ⏳ <i>Spinning up parallel ingest pipeline...</i>"
             f"</blockquote>"
         )
         reply_markup = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🛑 Cancel Entire Album", callback_data=f"cancel_batch:{batch_id}")]
+            [
+                InlineKeyboardButton("🛑 Abort Pack", callback_data=f"cancel_batch:{batch_id}"),
+                InlineKeyboardButton("🎛️ Hub", callback_data="nav:hub"),
+            ]
         ]) if InlineKeyboardMarkup and InlineKeyboardButton else None
 
         status_msg = await safe_reply_text(message, status_text, reply_markup=reply_markup)
@@ -220,15 +223,18 @@ async def process_submitted_urls(client: Client, message: Message, target_text: 
         task_id = str(uuid.uuid4())
 
         reply_markup = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🛑 Cancel Task", callback_data=f"cancel:{task_id}")]
+            [
+                InlineKeyboardButton("🛑 Abort", callback_data=f"cancel:{task_id}"),
+                InlineKeyboardButton("🎛️ Hub", callback_data="nav:hub"),
+            ]
         ]) if InlineKeyboardMarkup and InlineKeyboardButton else None
 
         safe_url = html.escape(url[:45])
         status_text = (
             f"<blockquote>"
-            f"⚡ <b>TIMEPASS LEECH</b>\n"
-            f"🔗 <code>{safe_url}...</code>\n"
-            f"⏳ <i>Waiting for worker slot in queue...</i>"
+            f"╭─ ⚡ <b>BUTCHER STUDIO</b>\n"
+            f"├─ 🔗 <code>{safe_url}...</code>\n"
+            f"╰─ ⏳ <i>Waiting for worker slot...</i>"
             f"</blockquote>"
         )
 
@@ -252,11 +258,11 @@ async def process_submitted_urls(client: Client, message: Message, target_text: 
         await queue_manager.enqueue_task(task)
 
 
-@Client.on_message(filters.command("album") & filters.private)
+@Client.on_message(filters.command(["pack", "album"]) & filters.private)
 async def album_command_handler(client: Client, message: Message):
     user_id = message.from_user.id if getattr(message, "from_user", None) else message.chat.id
     if not is_authorized(user_id):
-        await message.reply_text("⛔ <b>Access Denied.</b> You are not authorized to use this bot.")
+        await message.reply_text("⛔ <b>Access Denied.</b> You are not authorized to use this studio.")
         return
 
     target_text = message.text or message.caption or ""
@@ -268,22 +274,23 @@ async def album_command_handler(client: Client, message: Message):
     raw_urls = URL_REGEX.findall(target_text)
     if not raw_urls:
         await message.reply_text(
-            "ℹ️ <b>Album Mode Usage:</b>\n\n"
-            "Send video links along with the command:\n"
-            "<code>/album &lt;url1&gt; &lt;url2&gt; ...</code>\n\n"
-            "Or reply to a message containing links with <code>/album</code>.\n\n"
-            "All downloaded videos will be uploaded together in an interactive Video Album (up to 10 videos per album)!"
+            "<blockquote>"
+            "╭─ 🎬 <b>BUTCHER MEDIA PACK</b>\n"
+            "├─ <b>Usage:</b> <code>/pack &lt;url1&gt; &lt;url2&gt; ...</code>\n"
+            "├─ <b>Alias:</b> <code>/album &lt;urls...&gt;</code>\n\n"
+            "╰─ <i>Or reply to any message with links using <code>/pack</code> to bundle up to 10 videos per pack!</i>"
+            "</blockquote>"
         )
         return
 
     await process_submitted_urls(client, message, target_text, is_album=True)
 
 
-@Client.on_message(filters.command(["mp3", "audio"]) & filters.private)
+@Client.on_message(filters.command(["audio", "mp3"]) & filters.private)
 async def mp3_command_handler(client: Client, message: Message):
     user_id = message.from_user.id if getattr(message, "from_user", None) else message.chat.id
     if not is_authorized(user_id):
-        await message.reply_text("⛔ <b>Access Denied.</b> You are not authorized to use this bot.")
+        await message.reply_text("⛔ <b>Access Denied.</b> You are not authorized to use this studio.")
         return
 
     target_text = message.text or message.caption or ""
@@ -295,9 +302,11 @@ async def mp3_command_handler(client: Client, message: Message):
     raw_urls = URL_REGEX.findall(target_text)
     if not raw_urls:
         await message.reply_text(
-            "🎵 <b>MP3 Audio Mode Usage:</b>\n\n"
-            "<code>/mp3 &lt;url&gt;</code>\n"
-            "Or reply to any video/music link with <code>/mp3</code>."
+            "<blockquote>"
+            "╭─ 🎵 <b>BUTCHER AUDIO LAB</b>\n"
+            "├─ <b>Usage:</b> <code>/audio &lt;url&gt;</code>\n"
+            "╰─ <b>Alias:</b> <code>/mp3 &lt;url&gt;</code> (or reply to a link)"
+            "</blockquote>"
         )
         return
 
@@ -316,11 +325,20 @@ async def mp3_command_handler(client: Client, message: Message):
         user_msg_id=getattr(message, "id", 0),
     )
     reply_markup = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🛑 Cancel Task", callback_data=f"cancel:{task_id}")]
+        [
+            InlineKeyboardButton("🛑 Abort", callback_data=f"cancel:{task_id}"),
+            InlineKeyboardButton("🎛️ Hub", callback_data="nav:hub"),
+        ]
     ]) if InlineKeyboardMarkup and InlineKeyboardButton else None
     status_msg = await safe_reply_text(
         message,
-        f"<blockquote>🎵 <b>MP3 AUDIO QUEUE</b>\n🔗 <code>{html.escape(url[:45])}...</code>\n⏳ <i>Queued for audio extraction...</i></blockquote>",
+        (
+            f"<blockquote>"
+            f"╭─ 🎵 <b>BUTCHER AUDIO LAB</b>\n"
+            f"├─ 🔗 <code>{html.escape(url[:45])}...</code>\n"
+            f"╰─ ⏳ <i>Queued for studio MP3 extraction...</i>"
+            f"</blockquote>"
+        ),
         reply_markup=reply_markup,
     )
     status_msg_id = getattr(status_msg, "id", 0) or 0

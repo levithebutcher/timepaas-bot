@@ -92,6 +92,9 @@ class Aria2Manager:
                 "--http-accept-gzip=true",
                 f"--check-certificate={'true' if VERIFY_SSL else 'false'}",
                 "--stream-piece-selector=geom",
+                "--enable-http-pipelining=true",
+                "--piece-length=1M",
+                "--lowest-speed-limit=0",
                 "--timeout=60",
                 "--connect-timeout=20",
                 "--max-tries=5",
@@ -145,6 +148,24 @@ class Aria2Manager:
             return int(stat.get("downloadSpeed", 0) or 0)
         except Exception:
             return 0
+
+    async def set_global_concurrency(self, splits: int) -> bool:
+        """Live-tunes aria2c RPC per-server connections & split count."""
+        if not self.client:
+            return False
+        clamped = str(max(2, min(16, int(splits))))
+        try:
+            await asyncio.wait_for(
+                self.client.changeGlobalOption({
+                    "max-connection-per-server": clamped,
+                    "split": clamped,
+                }),
+                timeout=2.0,
+            )
+            return True
+        except Exception as e:
+            logger.debug(f"aria2c changeGlobalOption skipped: {e}")
+            return False
 
     async def download_via_rpc(
         self,

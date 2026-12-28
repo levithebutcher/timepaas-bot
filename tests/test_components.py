@@ -293,7 +293,7 @@ class TestComponents(unittest.TestCase):
         self.assertIn("Episode_02.mp4", edited_texts[0])
         self.assertIn("12.50 MB/s", edited_texts[0])
         self.assertIn("15.00 MB/s", edited_texts[0])
-        self.assertIn("ALBUM PIPELINE", edited_texts[0])
+        self.assertIn("BUTCHER MEDIA PACK", edited_texts[0])
 
     def test_update_status_message_blockquote_widget(self):
         import asyncio
@@ -326,7 +326,7 @@ class TestComponents(unittest.TestCase):
         self.assertEqual(len(edited_texts), 1)
         self.assertIn("<blockquote>", edited_texts[0])
         self.assertIn("</blockquote>", edited_texts[0])
-        self.assertIn("TIMEPASS LEECH", edited_texts[0])
+        self.assertIn("BUTCHER STUDIO", edited_texts[0])
         self.assertIn("TestVideo.mp4", edited_texts[0])
         self.assertIsNotNone(markups[0])
 
@@ -513,16 +513,16 @@ class TestComponents(unittest.TestCase):
         # Test blockquote with dynamic strings parses without unclosed tags
         sample_text = (
             "<blockquote>"
-            "⚡ <b>TIMEPASS LEECH</b> • 🎥 <b>Video Player</b>\n"
-            "📁 <code>Test &lt;Video&gt; &amp; File.mp4</code>\n"
-            f"📊 <code>{generate_bar(50, 100)}</code>\n"
-            "💾 <b>50.00 MB</b> / 100.00 MB • ⚡ <b>5.00 MB/s</b> • ⏱ <b>00:10</b>\n"
-            "🔄 📥 Downloading media stream..."
+            "╭─ ⚡ <b>BUTCHER STUDIO</b> • 🎬 <b>STREAM</b>\n"
+            "├─ 📁 <code>Test &lt;Video&gt; &amp; File.mp4</code>\n"
+            f"├─ 📊 <code>{generate_bar(50, 100)}</code>\n"
+            "├─ 💾 <b>50.00 MB</b> / 100.00 MB • ⚡ <b>5.00 MB/s</b> • ⏱ <b>00:10</b>\n"
+            "╰─ 🔄 <i>📥 Downloading media stream...</i>"
             "</blockquote>"
         )
         parsed = asyncio.run(h.parse(sample_text))
         self.assertIsNotNone(parsed)
-        self.assertIn("TIMEPASS LEECH", parsed["message"])
+        self.assertIn("BUTCHER STUDIO", parsed["message"])
 
     def test_validate_downloaded_file(self):
         import tempfile

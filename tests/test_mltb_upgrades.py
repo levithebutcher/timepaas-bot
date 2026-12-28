@@ -82,13 +82,15 @@ class TestMLTBUpgrades(unittest.TestCase):
             for i in range(10)
         ]
         txt0, markup0 = render_global_status_text(tasks, aria2_speed_bps=8 * 1024 * 1024, page=0, per_page=6)
-        self.assertIn("ACTIVE QUEUE (10 Tasks) (Page 1/2)", txt0)
+        self.assertIn("BUTCHER RADAR", txt0)
+        self.assertIn("10 Active", txt0)
+        self.assertIn("Page 1/2", txt0)
         self.assertIn("vid_0.mp4", txt0)
         self.assertNotIn("vid_9.mp4", txt0)
         self.assertIsNotNone(markup0)
 
         txt1, _ = render_global_status_text(tasks, aria2_speed_bps=0, page=1, per_page=6)
-        self.assertIn("(Page 2/2)", txt1)
+        self.assertIn("Page 2/2", txt1)
         self.assertIn("vid_9.mp4", txt1)
 
     def test_shortener_and_gallery_detection(self):

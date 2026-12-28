@@ -20,6 +20,7 @@ from bot.config import (
 )
 from bot.core.cleaner import clean_temp_directories
 from bot.core.aria2_manager import aria2_manager
+from bot.core.engine import butcher_engine
 from bot.core.telegram_manager import TelegramManager, _filter_supported_client_kwargs, _disabled_link_preview
 from bot.core.queue_manager import queue_manager, cancel_background_tasks
 from bot.database import init_db, set_dump_channel, get_dump_channel
@@ -37,7 +38,7 @@ logging.basicConfig(
 )
 for _noisy in ("httpx", "httpcore"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
-logger = logging.getLogger("TimepassBot")
+logger = logging.getLogger("ButcherStudio")
 
 
 def _log_startup_environment_warnings():
@@ -153,6 +154,34 @@ def create_bot_client() -> Client:
     return app
 
 
+async def setup_bot_menu(app: Client):
+    """Registers Telegram slash commands and enables the native Menu button."""
+    try:
+        from pyrogram.types import BotCommand, MenuButtonCommands
+        commands = [
+            BotCommand("hub", "Open Butcher Command Center Hub"),
+            BotCommand("radar", "Live Transfer Radar & Active Jobs"),
+            BotCommand("deck", "Interactive Control Deck"),
+            BotCommand("pulse", "System Diagnostics & FloodWait Shield"),
+            BotCommand("engine", "Switch Engine Profile (Turbo/Balanced/Stealth)"),
+            BotCommand("pack", "Force Media Pack Mode (up to 10/pack)"),
+            BotCommand("audio", "Extract Studio MP3 with Cover & Tags"),
+            BotCommand("abort", "Abort all your active/queued jobs"),
+            BotCommand("cover", "Reply to image to set custom cover"),
+            BotCommand("uncover", "Reset custom cover"),
+            BotCommand("tag", "Set custom caption tag"),
+            BotCommand("autoclean", "Toggle auto-cleaning of link messages"),
+            BotCommand("vault", "Configure or view Vault Relay (Option B)"),
+            BotCommand("unvault", "Disconnect Vault Relay"),
+            BotCommand("guide", "Open expandable Command Matrix"),
+        ]
+        await app.set_bot_commands(commands)
+        await app.set_chat_menu_button(menu_button=MenuButtonCommands())
+        logger.info(f"Registered {len(commands)} Telegram Menu commands & MenuButtonCommands.")
+    except Exception as e:
+        logger.warning(f"Could not register Telegram Menu button: {e}")
+
+
 async def run_app(dump_cli=None):
     """Main async application loop."""
     logger.info("Initializing database...")
@@ -182,6 +211,7 @@ async def run_app(dump_cli=None):
     try:
         async with app:
             logger.info("Bot started successfully on MTProto client.")
+            await setup_bot_menu(app)
             await TelegramManager.start_user()
             if STREAMTAPE_LOGIN and STREAMTAPE_KEY:
                 logger.info(f"Streamtape Official API: ENABLED (User: {STREAMTAPE_LOGIN[:4]}***)")
@@ -205,10 +235,11 @@ async def run_app(dump_cli=None):
         await cancel_background_tasks()
         await TelegramManager.stop_user()
         await aria2_manager.close()
+        await butcher_engine.close()
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Timepass Leech & Downloader Bot")
+    parser = argparse.ArgumentParser(description="BUTCHER MEDIA STUDIO Bot")
     parser.add_argument(
         "--dump", "--dump-channel", "--channel",
         dest="dump_channel",
@@ -218,7 +249,7 @@ def main():
     args, _ = parser.parse_known_args()
 
     logger.info("==========================================")
-    logger.info("Starting Timepass Leech & Downloader Bot...")
+    logger.info("⚡ Starting BUTCHER MEDIA STUDIO (Engine v2.0)...")
     logger.info("==========================================")
 
     try:

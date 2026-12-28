@@ -12,6 +12,7 @@ except ImportError:
     CallbackQuery = object
 from bot.core.queue_manager import queue_manager
 from bot.core.aria2_manager import aria2_manager
+from bot.core.engine import butcher_engine, ENGINE_PROFILES
 from bot.core.progress import render_global_status_text
 from bot.database import (
     clear_url_cache,
@@ -21,7 +22,15 @@ from bot.database import (
     set_user_auto_extract_zip,
     set_user_caption,
 )
-from bot.handlers.commands import is_authorized, render_settings_panel
+from bot.handlers.commands import (
+    is_authorized,
+    render_settings_panel,
+    render_hub_panel,
+    render_health_panel,
+    render_help_panel,
+    render_vault_panel,
+    render_engine_panel,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +42,115 @@ async def callback_handler(client: Client, callback: CallbackQuery):
 
     if not is_authorized(user_id):
         await callback.answer("⛔ Access denied.", show_alert=True)
+        return
+
+    if data.startswith("nav:"):
+        target = data.split(":", 1)[1]
+        if target == "hub":
+            text, markup = await render_hub_panel(user_id)
+            try:
+                await callback.message.edit_text(text, reply_markup=markup)
+            except Exception:
+                pass
+            await callback.answer("🎛️ Command Center", show_alert=False)
+            return
+        if target == "radar":
+            active_tasks = queue_manager.get_status_snapshot()
+            aria2_speed = await aria2_manager.get_global_speed()
+            text, markup = render_global_status_text(active_tasks, aria2_speed_bps=aria2_speed, page=0)
+            try:
+                await callback.message.edit_text(text, reply_markup=markup)
+            except Exception:
+                pass
+            await callback.answer("📡 Transfer Radar", show_alert=False)
+            return
+        if target == "deck":
+            text, markup = await render_settings_panel(user_id)
+            try:
+                await callback.message.edit_text(text, reply_markup=markup)
+            except Exception:
+                pass
+            await callback.answer("🎛️ Control Deck", show_alert=False)
+            return
+        if target == "pulse":
+            text, markup = await render_health_panel()
+            try:
+                await callback.message.edit_text(text, reply_markup=markup)
+            except Exception:
+                pass
+            await callback.answer("🩺 System Pulse", show_alert=False)
+            return
+        if target == "engine":
+            text, markup = await render_engine_panel()
+            try:
+                await callback.message.edit_text(text, reply_markup=markup)
+            except Exception:
+                pass
+            await callback.answer("🚀 Engine Control", show_alert=False)
+            return
+        if target == "vault":
+            text, markup = await render_vault_panel(client)
+            try:
+                await callback.message.edit_text(text, reply_markup=markup)
+            except Exception:
+                pass
+            await callback.answer("🗄️ Vault Relay", show_alert=False)
+            return
+        if target == "guide":
+            text, markup = render_help_panel()
+            try:
+                await callback.message.edit_text(text, reply_markup=markup)
+            except Exception:
+                pass
+            await callback.answer("📖 Command Matrix", show_alert=False)
+            return
+        if target == "audio":
+            try:
+                from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+                markup = InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Hub", callback_data="nav:hub")]])
+            except Exception:
+                markup = None
+            try:
+                await callback.message.edit_text(
+                    "<blockquote>"
+                    "╭─ 🎵 <b>BUTCHER AUDIO LAB</b>\n"
+                    "├─ Extract high-bitrate MP3 with cover &amp; ID3 tags\n\n"
+                    "├─ <b>Usage:</b> <code>/audio &lt;link&gt;</code>\n"
+                    "╰─ <b>Alias:</b> <code>/mp3 &lt;link&gt;</code>"
+                    "</blockquote>",
+                    reply_markup=markup,
+                )
+            except Exception:
+                pass
+            await callback.answer("🎵 Audio Lab", show_alert=False)
+            return
+        if target == "abortall":
+            cancelled = queue_manager.cancel_all_for_user(user_id)
+            await callback.answer(f"🛑 Aborted {cancelled} job(s)!" if cancelled else "ℹ️ No active jobs.", show_alert=False)
+            active_tasks = queue_manager.get_status_snapshot()
+            aria2_speed = await aria2_manager.get_global_speed()
+            text, markup = render_global_status_text(active_tasks, aria2_speed_bps=aria2_speed, page=0)
+            try:
+                await callback.message.edit_text(text, reply_markup=markup)
+            except Exception:
+                pass
+            return
+        await callback.answer("Unknown view.", show_alert=False)
+        return
+
+    if data.startswith("eng:"):
+        prof_key = data.split(":", 1)[1]
+        if prof_key not in ENGINE_PROFILES:
+            await callback.answer("Unknown engine profile.", show_alert=False)
+            return
+        prof = butcher_engine.set_profile(prof_key)
+        await aria2_manager.set_global_concurrency(prof.aria2_splits)
+        text, markup = await render_engine_panel()
+        try:
+            await callback.message.edit_text(text, reply_markup=markup)
+        except Exception:
+            pass
+        await callback.answer(f"🚀 Engine: {prof.label}", show_alert=False)
         return
 
     if data.startswith("status:"):
@@ -72,30 +190,36 @@ async def callback_handler(client: Client, callback: CallbackQuery):
         task_id = data.split(":", 1)[1]
         success = queue_manager.cancel_task(task_id)
         if success:
-            await callback.answer("🛑 Task cancelled.", show_alert=False)
+            await callback.answer("🛑 Job aborted.", show_alert=False)
             try:
                 await callback.message.edit_text(
-                    f"🚫 <b>Task Cancelled by user.</b>\nTask ID: <code>{html.escape(task_id[:8])}</code>"
+                    f"<blockquote>"
+                    f"╭─ 🛑 <b>JOB ABORTED</b>\n"
+                    f"╰─ <b>Task ID:</b> <code>{html.escape(task_id[:8])}</code>"
+                    f"</blockquote>"
                 )
             except Exception:
                 pass
         else:
-            await callback.answer("Task is already finished or cannot be cancelled.", show_alert=True)
+            await callback.answer("Job already finished or cannot be aborted.", show_alert=True)
         return
 
     if data.startswith("cancel_batch:"):
         batch_id = data.split(":", 1)[1]
         success = queue_manager.cancel_batch(batch_id)
         if success:
-            await callback.answer("🛑 Album batch cancelled.", show_alert=False)
+            await callback.answer("🛑 Media Pack aborted.", show_alert=False)
             try:
                 await callback.message.edit_text(
-                    f"🚫 <b>Album Batch Cancelled by user.</b>\nBatch ID: <code>{html.escape(batch_id[:8])}</code>"
+                    f"<blockquote>"
+                    f"╭─ 🛑 <b>MEDIA PACK ABORTED</b>\n"
+                    f"╰─ <b>Pack ID:</b> <code>{html.escape(batch_id[:8])}</code>"
+                    f"</blockquote>"
                 )
             except Exception:
                 pass
         else:
-            await callback.answer("Album batch is already finished or cannot be cancelled.", show_alert=True)
+            await callback.answer("Media Pack already finished or cannot be aborted.", show_alert=True)
         return
 
     if data.startswith("retry:"):

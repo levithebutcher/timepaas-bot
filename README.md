@@ -1,6 +1,6 @@
-# Timepass Multi-Link Video Downloader & Leech Bot
+# ⚡ BUTCHER MEDIA STUDIO (Engine v2.0)
 
-An asynchronous Telegram bot built with **Kurigram (MTProto)**, **aioaria2 RPC**, **yt-dlp**, **gallery-dl**, and **Playwright** that resolves video/archive/gallery links, downloads them in parallel, and uploads them to Telegram (up to **1.95 GiB** standard, or **3.90 GiB** with an optional Premium `USER_SESSION_STRING` Hybrid Relay).
+An asynchronous Telegram media studio built with **Kurigram (MTProto)**, **Butcher Engine v2.0** (Keep-Alive HTTP Pool + 5s EMA Telemetry + Live-Tunable Concurrency), **aioaria2 RPC**, **yt-dlp**, **gallery-dl**, and **Playwright** that resolves video/archive/gallery links, downloads them in parallel, and uploads them to Telegram (up to **1.95 GiB** standard, or **3.90 GiB** with an optional Premium `USER_SESSION_STRING` Hybrid Relay).
 
 Runs smoothly on **Google Colab Free Tier**, **Linux/VPS**, and **Windows**.
 
@@ -25,22 +25,25 @@ Runs smoothly on **Google Colab Free Tier**, **Linux/VPS**, and **Windows**.
 
 ---
 
-## Bot Commands
+## Studio Commands (with Backward-Compatible Aliases)
 
-| Command | Description |
-| :--- | :--- |
-| `/start` | Check bot status and welcome instructions |
-| `/help` | Full command guide |
-| `/album <links>` | Force grouped Video Album mode |
-| `/status` | View active single tasks and album pipelines (paginated) |
-| `/cancelall` | Cancel all active and pending tasks/batches |
-| `/setthumb` | Reply to or send an image to save persistent custom thumbnail (`data/thumbnails/`) |
-| `/clearthumb` | Reset custom thumbnail |
-| `/setcaption <text>` | Set custom caption template |
-| `/autodelete [on/off]` | Toggle auto-deletion of user link messages after full success |
-| `/setdump <id/link>` | Configure Dump Channel (Option B Relay) |
-| `/dump` / `/getdump` | View Dump Channel status |
-| `/cleardump` | Disable Dump Channel and revert to direct pipeline |
+| Command | Alias(es) | Description |
+| :--- | :--- | :--- |
+| `/hub` | `/start`, `/menu` | Interactive **Command Center Hub** with inline navigation |
+| `/radar` | `/status` | Live **Transfer Radar** (paginated tasks, packs & telemetry) |
+| `/deck` | `/settings` | Interactive **Control Deck** (Auto-Clean, Auto-Unpack, Cover, Tag, Cache) |
+| `/pulse` | `/health` | **System Pulse** (Engine, CPU/RAM, Disk, Aria2, FloodWait Shield) |
+| `/engine` | — | Switch **Butcher Engine v2.0** profile (`Turbo` / `Balanced` / `Stealth`) |
+| `/pack <links>` | `/album` | Force **Media Pack** mode (up to 10 videos per pack) |
+| `/audio <link>` | `/mp3` | Extract **Studio MP3** audio with cover & ID3 tags |
+| `/abort` | `/cancelall` | Abort all your active and queued jobs |
+| `/cover` | `/setthumb` | Reply to or send an image to arm custom cover |
+| `/uncover` | `/clearthumb` | Reset custom cover |
+| `/tag <text>` | `/setcaption` | Arm custom caption tag |
+| `/autoclean [on/off]` | `/autodelete`, `/autodel` | Toggle auto-deletion of link messages after delivery |
+| `/vault <id/link>` | `/setdump`, `/dump` | Configure or inspect **Vault Relay** (Option B) |
+| `/unvault` | `/cleardump` | Disconnect Vault Relay and revert to Direct mode |
+| `/guide` | `/help` | Expandable **Command Matrix** |
 
 ---
 

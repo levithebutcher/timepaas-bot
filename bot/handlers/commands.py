@@ -34,6 +34,7 @@ from bot.database import (
     set_dump_channel
 )
 from bot.core.cleaner import get_free_disk_gb
+from bot.core.engine import butcher_engine, ENGINE_PROFILES
 from bot.core.queue_manager import queue_manager, get_background_task_count
 from bot.core.aria2_manager import aria2_manager
 from bot.core.telegram_manager import TelegramManager
@@ -51,7 +52,7 @@ def is_authorized(user_id: int) -> bool:
 
 
 async def render_settings_panel(user_id: int) -> tuple[str, object]:
-    """Builds the unified /settings inline control panel text + markup."""
+    """Builds the unified /deck (/settings) inline Control Deck text + markup."""
     s = await get_user_settings(user_id)
     dump_id = await get_dump_channel()
     ad = s.get("auto_delete_link", True)
@@ -59,87 +60,264 @@ async def render_settings_panel(user_id: int) -> tuple[str, object]:
     has_thumb = bool(s.get("custom_thumb"))
     has_cap = bool(s.get("custom_caption"))
 
-    dump_line = f"• <b>Dump Relay (Option B):</b> <code>{html.escape(str(dump_id))}</code>\n" if dump_id else "• <b>Dump Relay (Option B):</b> ⚪ Disabled (Direct Mode)\n"
+    dump_line = (
+        f"├─ 🗄️ <b>Vault Relay:</b> <code>{html.escape(str(dump_id))}</code>\n"
+        if dump_id
+        else "├─ 🗄️ <b>Vault Relay:</b> ⚪ Direct Mode (Option A)\n"
+    )
     text = (
         "<blockquote>"
-        "⚙️ <b>BOT SETTINGS PANEL</b>\n\n"
-        f"• <b>Auto-Delete Links:</b> {'🟢 ON' if ad else '🔴 OFF'}\n"
-        f"• <b>Auto-Extract Archives:</b> {'🟢 ON' if az else '🔴 OFF'}\n"
-        f"• <b>Custom Thumbnail:</b> {'✅ Set' if has_thumb else '⚪ Default'}\n"
-        f"• <b>Custom Caption:</b> {'✅ Set' if has_cap else '⚪ Default'}\n"
+        "╭─ 🎛️ <b>BUTCHER CONTROL DECK</b>\n"
+        "├─ Configure pipeline automation &amp; branding\n\n"
+        f"├─ 🧹 <b>Auto-Clean Links:</b> {'🟢 ON' if ad else '🔴 OFF'}\n"
+        f"├─ 📦 <b>Auto-Unpack Archives:</b> {'🟢 ON' if az else '🔴 OFF'}\n"
+        f"├─ 🖼️ <b>Custom Cover:</b> {'✅ Armed' if has_thumb else '⚪ Default'}\n"
+        f"├─ 🏷️ <b>Custom Tag:</b> {'✅ Armed' if has_cap else '⚪ Default'}\n"
         f"{dump_line}"
-        f"• <b>TLS Verify (SSL):</b> {'🟢 ON' if VERIFY_SSL else '🟡 OFF'}\n"
+        f"╰─ 🔒 <b>TLS Verify (SSL):</b> {'🟢 ON' if VERIFY_SSL else '🟡 OFF'}"
         "</blockquote>"
     )
 
     markup = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton(f"🗑️ Auto-Del: {'ON' if ad else 'OFF'}", callback_data="cfg:autodel"),
-            InlineKeyboardButton(f"📦 Auto-Zip: {'ON' if az else 'OFF'}", callback_data="cfg:autozip"),
+            InlineKeyboardButton(f"🧹 Auto-Clean: {'ON' if ad else 'OFF'}", callback_data="cfg:autodel"),
+            InlineKeyboardButton(f"📦 Auto-Unpack: {'ON' if az else 'OFF'}", callback_data="cfg:autozip"),
         ],
         [
-            InlineKeyboardButton("🧹 Clear Thumb", callback_data="cfg:clearthumb"),
-            InlineKeyboardButton("✏️ Clear Caption", callback_data="cfg:clearcap"),
+            InlineKeyboardButton("🖼️ Clear Cover", callback_data="cfg:clearthumb"),
+            InlineKeyboardButton("🏷️ Clear Tag", callback_data="cfg:clearcap"),
         ],
         [
-            InlineKeyboardButton("♻️ Clear URL Cache", callback_data="cfg:clearcache"),
+            InlineKeyboardButton("♻️ Flush Cache", callback_data="cfg:clearcache"),
+            InlineKeyboardButton("⬅️ Hub", callback_data="nav:hub"),
             InlineKeyboardButton("✖️ Close", callback_data="cfg:close"),
         ],
     ]) if InlineKeyboardMarkup and InlineKeyboardButton else None
     return text, markup
 
 
-@Client.on_message(filters.command("start") & filters.private)
-async def start_handler(client: Client, message: Message):
-    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
-    if not is_authorized(user_id):
-        await message.reply_text("⛔ <b>Access Denied.</b> You are not authorized to use this bot.")
-        return
+async def render_hub_panel(user_id: int) -> tuple[str, object]:
+    """Builds the main BUTCHER Command Center Hub text + inline navigation markup."""
+    active_count = len(queue_manager.get_status_snapshot())
+    dump_id = await get_dump_channel()
+    mode_str = "⚡ Option B (Vault Relay)" if dump_id else "📡 Option A (Direct)"
+    tier_str = "💎 Hybrid 4GB" if TelegramManager.is_premium_user else "📦 Standard 2GB"
 
     text = (
         "<blockquote>"
-        "⚡ <b>TIMEPASS LEECH & DOWNLOADER</b>\n\n"
-        "Send any video link to download and upload directly to Telegram!\n\n"
-        "• <b>Single link:</b> Direct video player upload\n"
-        "• <b>Multiple links:</b> Auto-grouped into video albums (up to 10 per album)\n"
-        "• <b>Fast Multi-Stream:</b> 16-split Aria2 turbo engine\n"
-        "• <b>Auto-Split:</b> Automatically splits videos &gt; 1.95 GB\n\n"
-        "📖 <i>Send /help for full command guide</i>"
+        "╭─ ⚡ <b>BUTCHER MEDIA STUDIO</b>\n"
+        "├─ <i>Next-Gen Async Leech &amp; Pack Engine</i>\n\n"
+        f"├─ 📡 <b>Active Jobs:</b> <code>{active_count}</code>\n"
+        f"├─ 🗄️ <b>Relay Mode:</b> {mode_str}\n"
+        f"╰─ 🚀 <b>Upload Tier:</b> {tier_str}\n\n"
+        "▸ <b>Drop any link</b> for instant stream delivery\n"
+        "▸ <b>Send multiple links</b> for auto-grouped Media Packs\n"
+        "▸ <b>Use /audio &lt;link&gt;</b> for studio MP3 extraction"
         "</blockquote>"
     )
-    await message.reply_text(text)
+
+    markup = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("📡 Radar", callback_data="nav:radar"),
+            InlineKeyboardButton("🎛️ Control Deck", callback_data="nav:deck"),
+        ],
+        [
+            InlineKeyboardButton("🩺 Pulse", callback_data="nav:pulse"),
+            InlineKeyboardButton("🗄️ Vault", callback_data="nav:vault"),
+        ],
+        [
+            InlineKeyboardButton("🎵 Audio Lab", callback_data="nav:audio"),
+            InlineKeyboardButton("⚙️ Engine", callback_data="nav:engine"),
+            InlineKeyboardButton("📖 Guide", callback_data="nav:guide"),
+        ],
+    ]) if InlineKeyboardMarkup and InlineKeyboardButton else None
+    return text, markup
 
 
-@Client.on_message(filters.command("help") & filters.private)
+async def render_health_panel() -> tuple[str, object]:
+    """Builds the BUTCHER Pulse diagnostics panel + markup."""
+    uptime_s = time.monotonic() - _BOT_START_TIME
+    free_gb = get_free_disk_gb()
+    aria2_sp = await aria2_manager.get_global_speed()
+    active_snap = queue_manager.get_status_snapshot()
+    flood_info = get_flood_status()
+    eng = butcher_engine.get_telemetry()
+    bins = {b: bool(shutil.which(b)) for b in ("ffmpeg", "ffprobe", "aria2c", "7z", "deno", "node")}
+    bin_str = " | ".join(f"{k}: {'✅' if v else '❌'}" for k, v in bins.items())
+
+    sys_line = ""
+    try:
+        import psutil
+        sys_line = f"├─ ⚙️ <b>CPU / RAM:</b> <code>{psutil.cpu_percent(interval=None)}%</code> / <code>{psutil.virtual_memory().percent}%</code>\n"
+    except Exception:
+        pass
+
+    text = (
+        "<blockquote>"
+        "╭─ 🩺 <b>BUTCHER PULSE</b> • System Diagnostics\n\n"
+        f"├─ 🚀 <b>Engine:</b> <code>{eng['version']}</code> ({eng['profile_label']})\n"
+        f"├─ 🌐 <b>HTTP Pool:</b> {'🟢 Keep-Alive' if eng['http_pool_active'] else '⚪ Standby'}\n"
+        f"├─ ⏱ <b>Uptime:</b> <code>{format_time(uptime_s)}</code>\n"
+        f"{sys_line}"
+        f"├─ 💾 <b>Free Disk:</b> <code>{free_gb:.1f} GB</code>\n"
+        f"├─ 📡 <b>Active / BG:</b> <code>{len(active_snap)}</code> / <code>{get_background_task_count()}</code>\n"
+        f"├─ ⚡ <b>Aria2 RPC:</b> {'🟢 Online' if aria2_manager.is_available else '⚪ Off'} ({format_size(aria2_sp)}/s)\n"
+        f"├─ 💎 <b>Upload Tier:</b> {'🟢 Hybrid 4GB' if TelegramManager.is_premium_user else '⚪ Standard (2GB)'}\n"
+        f"├─ 🛡️ <b>FloodWait Shield:</b> <code>{len(flood_info['cooldown_chats'])}</code> cooldown | <code>{len(flood_info['recovery_chats'])}</code> recovery\n"
+        f"╰─ 🔒 <b>TLS Verify:</b> {'🟢 ON' if VERIFY_SSL else '🟡 OFF'}\n\n"
+        f"<b>Binaries:</b>\n<code>{bin_str}</code>"
+        "</blockquote>"
+    )
+    markup = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🔄 Refresh", callback_data="nav:pulse"),
+            InlineKeyboardButton("⬅️ Hub", callback_data="nav:hub"),
+        ]
+    ]) if InlineKeyboardMarkup and InlineKeyboardButton else None
+    return text, markup
+
+
+def render_help_panel() -> tuple[str, object]:
+    """Builds the BUTCHER Command Matrix guide with expandable command list."""
+    text = (
+        "<blockquote>"
+        "╭─ 📖 <b>BUTCHER COMMAND MATRIX</b>\n"
+        "╰─ Tap below to expand full command &amp; alias list"
+        "</blockquote>"
+        "<blockquote expandable>"
+        "<b>🎬 Media &amp; Pipelines</b>\n"
+        "• <code>&lt;link&gt;</code> — Direct stream download &amp; upload\n"
+        "• <code>&lt;links...&gt;</code> — Auto-grouped Media Pack (up to 10/pack)\n"
+        "• <code>/pack &lt;links&gt;</code> <i>(alias /album)</i> — Force Media Pack mode\n"
+        "• <code>/audio &lt;link&gt;</code> <i>(alias /mp3)</i> — Studio MP3 extraction\n\n"
+        "<b>🎛️ Studio Controls</b>\n"
+        "• <code>/hub</code> <i>(alias /start, /menu)</i> — Open Command Center\n"
+        "• <code>/radar</code> <i>(alias /status)</i> — Live Transfer Radar\n"
+        "• <code>/deck</code> <i>(alias /settings)</i> — Interactive Control Deck\n"
+        "• <code>/pulse</code> <i>(alias /health)</i> — System Diagnostics\n"
+        "• <code>/engine</code> — Switch Engine Profile (Turbo/Balanced/Stealth)\n"
+        "• <code>/abort</code> <i>(alias /cancelall)</i> — Abort all your jobs\n\n"
+        "<b>🎨 Branding &amp; Vault</b>\n"
+        "• <code>/cover</code> <i>(alias /setthumb)</i> — Reply to image for custom cover\n"
+        "• <code>/uncover</code> <i>(alias /clearthumb)</i> — Reset cover\n"
+        "• <code>/tag &lt;text&gt;</code> <i>(alias /setcaption)</i> — Set custom caption tag\n"
+        "• <code>/autoclean [on/off]</code> <i>(alias /autodelete)</i> — Auto-clean link msgs\n"
+        "• <code>/vault &lt;target&gt;</code> <i>(alias /setdump, /dump)</i> — Vault Relay\n"
+        "• <code>/unvault</code> <i>(alias /cleardump)</i> — Disable Vault Relay"
+        "</blockquote>"
+    )
+    markup = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🎛️ Open Hub", callback_data="nav:hub"),
+            InlineKeyboardButton("🎛️ Control Deck", callback_data="nav:deck"),
+        ]
+    ]) if InlineKeyboardMarkup and InlineKeyboardButton else None
+    return text, markup
+
+
+async def render_vault_panel(client) -> tuple[str, object]:
+    """Builds the BUTCHER Vault (Dump Channel Relay) status card."""
+    dump_id = await get_dump_channel()
+    if not dump_id:
+        text = (
+            "<blockquote>"
+            "╭─ 🗄️ <b>BUTCHER VAULT</b>\n"
+            "├─ ⚪ <b>Status:</b> Not Configured\n"
+            "╰─ 📡 <b>Active Mode:</b> Direct Pipeline (Option A)\n\n"
+            "💡 <i>Run <code>/vault -100xxxxxxxxxx</code> (or type <code>/vault</code> inside your channel) to enable zero-disk Server Relay!</i>"
+            "</blockquote>"
+        )
+    else:
+        try:
+            chat = await client.get_chat(dump_id)
+            title = chat.title
+        except Exception:
+            title = "Connected"
+        text = (
+            f"<blockquote>"
+            f"╭─ 🗄️ <b>BUTCHER VAULT</b>\n"
+            f"├─ 🏷️ <b>Title:</b> {html.escape(str(title))}\n"
+            f"├─ 🆔 <b>ID:</b> <code>{html.escape(str(dump_id))}</code>\n"
+            f"╰─ ⚡ <b>Mode:</b> Server-to-Server Relay (Option B)\n\n"
+            f"<i>Send <code>/unvault</code> anytime to switch back to Direct mode.</i>"
+            f"</blockquote>"
+        )
+    markup = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("⬅️ Hub", callback_data="nav:hub"),
+            InlineKeyboardButton("🎛️ Control Deck", callback_data="nav:deck"),
+        ]
+    ]) if InlineKeyboardMarkup and InlineKeyboardButton else None
+    return text, markup
+
+
+async def render_engine_panel() -> tuple[str, object]:
+    """Builds the BUTCHER Engine v2.0 live profile switcher + telemetry panel."""
+    eng = butcher_engine.get_telemetry()
+    aria2_sp = await aria2_manager.get_global_speed()
+    cur = eng["profile"]
+
+    text = (
+        "<blockquote>"
+        "╭─ 🚀 <b>BUTCHER TURBO ENGINE v2.0</b>\n"
+        "├─ <i>Kurigram MTProto + aioaria2 RPC + Keep-Alive HTTP Pool + 5s EMA</i>\n\n"
+        f"├─ ⚡ <b>Active Profile:</b> {eng['profile_label']}\n"
+        f"├─ 🔀 <b>Aria2 Splits:</b> <code>{eng['aria2_splits']}</code> | <b>HTTP/Host:</b> <code>{eng['http_per_host']}</code>\n"
+        f"├─ 🌐 <b>HTTP Pool:</b> {'🟢 Active' if eng['http_pool_active'] else '⚪ Standby'} | <b>Streams:</b> <code>{eng['tracked_streams']}</code>\n"
+        f"╰─ 📡 <b>Aria2 RPC:</b> {'🟢 Online' if aria2_manager.is_available else '⚪ Off'} ({format_size(aria2_sp)}/s)\n\n"
+        "<i>Select a concurrency profile below (live-tunes Aria2 RPC):</i>"
+        "</blockquote>"
+    )
+
+    def _lbl(key: str, text_lbl: str) -> str:
+        return f"✅ {text_lbl}" if cur == key else text_lbl
+
+    markup = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(_lbl("turbo", "⚡ Turbo"), callback_data="eng:turbo"),
+            InlineKeyboardButton(_lbl("balanced", "⚖️ Balanced"), callback_data="eng:balanced"),
+            InlineKeyboardButton(_lbl("stealth", "🛡️ Stealth"), callback_data="eng:stealth"),
+        ],
+        [
+            InlineKeyboardButton("🔄 Refresh", callback_data="nav:engine"),
+            InlineKeyboardButton("⬅️ Hub", callback_data="nav:hub"),
+        ],
+    ]) if InlineKeyboardMarkup and InlineKeyboardButton else None
+    return text, markup
+
+
+@Client.on_message(filters.command("engine") & filters.private)
+async def engine_handler(client: Client, message: Message):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
+    if not is_authorized(user_id):
+        return
+
+    text, markup = await render_engine_panel()
+    await message.reply_text(text, reply_markup=markup)
+
+
+@Client.on_message(filters.command(["start", "hub", "menu"]) & filters.private)
+async def start_handler(client: Client, message: Message):
+    user_id = message.from_user.id if getattr(message, "from_user", None) else 0
+    if not is_authorized(user_id):
+        await message.reply_text("⛔ <b>Access Denied.</b> You are not authorized to use this studio.")
+        return
+
+    text, markup = await render_hub_panel(user_id)
+    await message.reply_text(text, reply_markup=markup)
+
+
+@Client.on_message(filters.command(["help", "guide"]) & filters.private)
 async def help_handler(client: Client, message: Message):
     user_id = message.from_user.id if getattr(message, "from_user", None) else 0
     if not is_authorized(user_id):
         return
 
-    text = (
-        "<blockquote>"
-        "📖 <b>COMMAND GUIDE</b>\n\n"
-        "• <code>&lt;link&gt;</code> — Download & upload single video\n"
-        "• <code>&lt;link1&gt; &lt;link2&gt;...</code> — Auto-grouped video album\n"
-        "• <code>/album &lt;links&gt;</code> — Force album mode\n"
-        "• <code>/mp3 &lt;link&gt;</code> — Extract MP3 audio with tags\n"
-        "• <code>/status</code> — View active tasks & albums\n"
-        "• <code>/settings</code> — Interactive settings panel\n"
-        "• <code>/health</code> — Diagnostics, disk, binaries & FloodWait status\n"
-        "• <code>/cancelall</code> — Cancel all active tasks\n"
-        "• <code>/setthumb</code> — Reply to image to set thumbnail\n"
-        "• <code>/clearthumb</code> — Reset thumbnail\n"
-        "• <code>/setcaption &lt;text&gt;</code> — Set custom caption\n"
-        "• <code>/autodelete [on/off]</code> — Auto-delete user link message on success\n"
-        "• <code>/setdump &lt;id&gt;</code> — Configure Dump Channel (Option B Relay)\n"
-        "• <code>/cleardump</code> — Clear Dump Channel\n"
-        "• <code>/dump</code> — View Dump Channel status"
-        "</blockquote>"
-    )
-    await message.reply_text(text)
+    text, markup = render_help_panel()
+    await message.reply_text(text, reply_markup=markup)
 
 
-@Client.on_message(filters.command("status") & filters.private)
+@Client.on_message(filters.command(["status", "radar"]) & filters.private)
 async def status_handler(client: Client, message: Message):
     user_id = message.from_user.id if getattr(message, "from_user", None) else 0
     if not is_authorized(user_id):
@@ -151,7 +329,7 @@ async def status_handler(client: Client, message: Message):
     await message.reply_text(text, reply_markup=markup)
 
 
-@Client.on_message(filters.command("settings") & filters.private)
+@Client.on_message(filters.command(["settings", "deck"]) & filters.private)
 async def settings_handler(client: Client, message: Message):
     user_id = message.from_user.id if getattr(message, "from_user", None) else 0
     if not is_authorized(user_id):
@@ -161,45 +339,17 @@ async def settings_handler(client: Client, message: Message):
     await message.reply_text(text, reply_markup=markup)
 
 
-@Client.on_message(filters.command("health") & filters.private)
+@Client.on_message(filters.command(["health", "pulse"]) & filters.private)
 async def health_handler(client: Client, message: Message):
     user_id = message.from_user.id if getattr(message, "from_user", None) else 0
     if not is_authorized(user_id):
         return
 
-    uptime_s = time.monotonic() - _BOT_START_TIME
-    free_gb = get_free_disk_gb()
-    aria2_sp = await aria2_manager.get_global_speed()
-    active_snap = queue_manager.get_status_snapshot()
-    flood_info = get_flood_status()
-    bins = {b: bool(shutil.which(b)) for b in ("ffmpeg", "ffprobe", "aria2c", "7z", "deno", "node")}
-    bin_str = " | ".join(f"{k}: {'✅' if v else '❌'}" for k, v in bins.items())
-
-    sys_line = ""
-    try:
-        import psutil
-        sys_line = f"• <b>CPU / RAM:</b> <code>{psutil.cpu_percent(interval=None)}%</code> / <code>{psutil.virtual_memory().percent}%</code>\n"
-    except Exception:
-        pass
-
-    text = (
-        "<blockquote>"
-        "🩺 <b>BOT HEALTH & DIAGNOSTICS</b>\n\n"
-        f"• <b>Uptime:</b> <code>{format_time(uptime_s)}</code>\n"
-        f"{sys_line}"
-        f"• <b>Free Disk:</b> <code>{free_gb:.1f} GB</code>\n"
-        f"• <b>Active Items:</b> <code>{len(active_snap)}</code> | <b>BG Tasks:</b> <code>{get_background_task_count()}</code>\n"
-        f"• <b>Aria2 RPC:</b> {'🟢 Active' if aria2_manager.is_available else '⚪ Off'} ({format_size(aria2_sp)}/s)\n"
-        f"• <b>Hybrid 4GB User:</b> {'🟢 Premium' if TelegramManager.is_premium_user else '⚪ Standard (2GB)'}\n"
-        f"• <b>FloodWait Chats:</b> <code>{len(flood_info['cooldown_chats'])}</code> | <b>Recovery:</b> <code>{len(flood_info['recovery_chats'])}</code>\n"
-        f"• <b>TLS Verify:</b> {'🟢 ON' if VERIFY_SSL else '🟡 OFF'}\n\n"
-        f"<b>Binaries:</b>\n<code>{bin_str}</code>"
-        "</blockquote>"
-    )
-    await message.reply_text(text)
+    text, markup = await render_health_panel()
+    await message.reply_text(text, reply_markup=markup)
 
 
-@Client.on_message(filters.command("cancelall") & filters.private)
+@Client.on_message(filters.command(["cancelall", "abort"]) & filters.private)
 async def cancelall_handler(client: Client, message: Message):
     user_id = message.from_user.id if getattr(message, "from_user", None) else 0
     if not is_authorized(user_id):
@@ -207,12 +357,12 @@ async def cancelall_handler(client: Client, message: Message):
 
     cancelled = queue_manager.cancel_all_for_user(user_id)
     if cancelled > 0:
-        await message.reply_text(f"🛑 Cancelled {cancelled} task(s).")
+        await message.reply_text(f"🛑 <b>Aborted {cancelled} active/queued job(s).</b>")
     else:
-        await message.reply_text("ℹ️ You have no active or pending tasks to cancel.")
+        await message.reply_text("ℹ️ <i>No active or queued jobs to abort.</i>")
 
 
-@Client.on_message(filters.command("setthumb") & filters.private)
+@Client.on_message(filters.command(["setthumb", "cover"]) & filters.private)
 async def setthumb_handler(client: Client, message: Message):
     user_id = message.from_user.id if getattr(message, "from_user", None) else 0
     if not is_authorized(user_id):
@@ -226,33 +376,33 @@ async def setthumb_handler(client: Client, message: Message):
         target_msg = message
 
     if not target_msg:
-        await message.reply_text("⚠️ Please <b>reply to an image</b> or send an image with <code>/setthumb</code>.")
+        await message.reply_text("⚠️ Please <b>reply to an image</b> or send an image with <code>/cover</code> (or <code>/setthumb</code>).")
         return
 
     THUMBNAIL_DIR.mkdir(parents=True, exist_ok=True)
     thumb_path = THUMBNAIL_DIR / f"thumb_{user_id}.jpg"
 
-    msg = await message.reply_text("⏳ Saving custom thumbnail...")
+    msg = await message.reply_text("⏳ <i>Arming custom cover...</i>")
     try:
         await client.download_media(target_msg, file_name=str(thumb_path))
         await set_user_thumb(user_id, str(thumb_path))
-        await msg.edit_text("✅ <b>Custom thumbnail saved successfully!</b>")
+        await msg.edit_text("✅ <b>Custom cover armed successfully!</b>")
     except Exception as e:
         logger.error(f"Failed to save thumbnail: {e}")
-        await msg.edit_text(f"❌ Failed to save thumbnail: <code>{html.escape(str(e))}</code>")
+        await msg.edit_text(f"❌ Failed to save cover: <code>{html.escape(str(e))}</code>")
 
 
-@Client.on_message(filters.command("clearthumb") & filters.private)
+@Client.on_message(filters.command(["clearthumb", "uncover"]) & filters.private)
 async def clearthumb_handler(client: Client, message: Message):
     user_id = message.from_user.id if getattr(message, "from_user", None) else 0
     if not is_authorized(user_id):
         return
 
     await clear_user_thumb(user_id)
-    await message.reply_text("🗑️ Custom thumbnail cleared. Default video thumbnails will be used.")
+    await message.reply_text("🗑️ <b>Custom cover cleared.</b> Auto-generated video frames will be used.")
 
 
-@Client.on_message(filters.command("setcaption") & filters.private)
+@Client.on_message(filters.command(["setcaption", "tag"]) & filters.private)
 async def setcaption_handler(client: Client, message: Message):
     user_id = message.from_user.id if getattr(message, "from_user", None) else 0
     if not is_authorized(user_id):
@@ -261,15 +411,15 @@ async def setcaption_handler(client: Client, message: Message):
     raw_text = message.text or message.caption or ""
     parts = raw_text.split(maxsplit=1)
     if len(parts) < 2:
-        await message.reply_text("⚠️ Usage: <code>/setcaption Your Custom Caption Here</code>")
+        await message.reply_text("⚠️ Usage: <code>/tag Your Custom Caption Here</code>")
         return
 
     caption = parts[1].strip()
     await set_user_caption(user_id, caption)
-    await message.reply_text(f"✅ <b>Custom caption template saved:</b>\n<code>{html.escape(caption)}</code>")
+    await message.reply_text(f"✅ <b>Custom tag armed:</b>\n<code>{html.escape(caption)}</code>")
 
 
-@Client.on_message(filters.command(["autodelete", "dellink", "autodel"]) & filters.private)
+@Client.on_message(filters.command(["autoclean", "autodelete", "dellink", "autodel"]) & filters.private)
 async def autodelete_handler(client: Client, message: Message):
     user_id = message.from_user.id if getattr(message, "from_user", None) else 0
     if not is_authorized(user_id):
@@ -287,7 +437,7 @@ async def autodelete_handler(client: Client, message: Message):
         elif arg in ("off", "false", "disable", "no", "0"):
             new_val = False
         else:
-            await message.reply_text("⚠️ Usage: <code>/autodelete on</code> or <code>/autodelete off</code> or <code>/autodelete</code> (to toggle).")
+            await message.reply_text("⚠️ Usage: <code>/autoclean on</code> or <code>/autoclean off</code> or <code>/autoclean</code> (toggle).")
             return
     else:
         new_val = not current
@@ -295,16 +445,16 @@ async def autodelete_handler(client: Client, message: Message):
     await set_user_auto_delete_link(user_id, new_val)
     status_str = (
         "🟢 <b>ENABLED (Default)</b>\n"
-        "<i>User link messages will be automatically deleted upon successful delivery.</i>"
+        "<i>Link messages are automatically cleaned after successful delivery.</i>"
     ) if new_val else (
         "🔴 <b>DISABLED</b>\n"
-        "<i>User link messages will be kept in chat.</i>"
+        "<i>Link messages will remain in chat.</i>"
     )
     await message.reply_text(
         f"<blockquote>"
-        f"🗑️ <b>AUTO-DELETE LINK SETTING</b>\n\n"
-        f"• <b>Status:</b> {status_str}\n\n"
-        f"<i>Note: If a task fails, the link is never deleted so you can retry.</i>"
+        f"╭─ 🧹 <b>BUTCHER AUTO-CLEAN</b>\n\n"
+        f"├─ <b>Status:</b> {status_str}\n\n"
+        f"╰─ <i>Failed links are never deleted so you can retry anytime.</i>"
         f"</blockquote>"
     )
 
@@ -439,7 +589,7 @@ async def resolve_dump_chat(client: Client, raw_input: str = "", reply_to: Messa
     return await client.get_chat(target)
 
 
-@Client.on_message(filters.command(["setdump", "setchannel"]))
+@Client.on_message(filters.command(["vault", "setdump", "setchannel"]))
 async def setdump_handler(client: Client, message: Message):
     # 1. If executed DIRECTLY inside a Channel, Supergroup, or Group:
     chat_type_str = str(getattr(getattr(message, "chat", None), "type", "")).lower()
@@ -452,23 +602,23 @@ async def setdump_handler(client: Client, message: Message):
 
         try:
             await set_dump_channel(message.chat.id)
-            title = message.chat.title or "Dump Channel"
+            title = message.chat.title or "Vault Channel"
             uname = f"@{message.chat.username}" if getattr(message.chat, "username", None) else "Private Channel"
 
             await message.reply_text(
                 f"<blockquote>"
-                f"✅ <b>THIS CHANNEL IS NOW CONFIGURED AS DUMP!</b>\n\n"
-                f"• <b>Title:</b> {html.escape(str(title))}\n"
-                f"• <b>ID:</b> <code>{message.chat.id}</code>\n"
-                f"• <b>Type:</b> {html.escape(uname)}\n"
-                f"• <b>Mode:</b> Server-to-Server High Speed Relay (Option B)\n\n"
-                f"<i>All video albums will now be uploaded to this channel and copied to users instantly with zero local disk bloat!</i>"
+                f"╭─ ✅ <b>BUTCHER VAULT CONNECTED!</b>\n\n"
+                f"├─ 🏷️ <b>Title:</b> {html.escape(str(title))}\n"
+                f"├─ 🆔 <b>ID:</b> <code>{message.chat.id}</code>\n"
+                f"├─ 📡 <b>Type:</b> {html.escape(uname)}\n"
+                f"╰─ ⚡ <b>Mode:</b> Server-to-Server High Speed Relay (Option B)\n\n"
+                f"<i>All Media Packs will now be uploaded here and relayed to your chat with zero local disk bloat!</i>"
                 f"</blockquote>"
             )
             return
         except Exception as e:
             logger.error(f"Failed to set dump channel directly from chat {message.chat.id}: {e}")
-            await message.reply_text(f"❌ Failed to configure dump: <code>{html.escape(str(e))}</code>")
+            await message.reply_text(f"❌ Failed to configure Vault: <code>{html.escape(str(e))}</code>")
             return
 
     # 2. If executed in PRIVATE chat:
@@ -482,22 +632,27 @@ async def setdump_handler(client: Client, message: Message):
     reply_to = message.reply_to_message
 
     if not raw_input and not reply_to:
+        # If invoked as bare /vault, show current status + setup guide
+        if parts[0].lower().startswith("/vault"):
+            text, markup = await render_vault_panel(client)
+            await message.reply_text(text, reply_markup=markup)
+            return
         await message.reply_text(
             "<blockquote>"
-            "⚠️ <b>Usage:</b> <code>/setdump &lt;link / username / ID&gt;</code>\n\n"
+            "╭─ 🗄️ <b>BUTCHER VAULT SETUP</b>\n"
+            "├─ <b>Usage:</b> <code>/vault &lt;link / username / ID&gt;</code>\n\n"
             "<b>Auto-Fetch supports all formats:</b>\n"
-            "• <b>Run in Channel:</b> Simply type <code>/setdump</code> directly inside the Dump Channel!\n"
-            "• <b>Private Message Link:</b> <code>https://t.me/c/1234567890/45</code>\n"
-            "• <b>Private Invite Link:</b> <code>https://t.me/+AbCdEfGh...</code>\n"
-            "• <b>Public Channel:</b> <code>@mychannel</code> or <code>https://t.me/mychannel</code>\n"
-            "• <b>Channel ID:</b> <code>-1001234567890</code> or <code>1234567890</code>\n"
-            "• <b>Or Simply:</b> Forward any post from the channel here and reply <code>/setdump</code>!\n\n"
-            "<i>Note: Make sure the bot is an Administrator in that channel with 'Post Messages' permission!</i>"
+            "▸ <b>Inside Channel:</b> Type <code>/vault</code> directly in the channel\n"
+            "▸ <b>Private Msg Link:</b> <code>https://t.me/c/1234567890/45</code>\n"
+            "▸ <b>Invite Link:</b> <code>https://t.me/+AbCdEfGh...</code>\n"
+            "▸ <b>Public Channel:</b> <code>@mychannel</code>\n"
+            "▸ <b>Channel ID:</b> <code>-1001234567890</code>\n"
+            "▸ <b>Forward &amp; Reply:</b> Forward any post here and reply <code>/vault</code>"
             "</blockquote>"
         )
         return
 
-    status_msg = await message.reply_text("🔍 <i>Fetching channel details & verifying permissions...</i>")
+    status_msg = await message.reply_text("🔍 <i>Fetching Vault details &amp; verifying permissions...</i>")
 
     try:
         chat = await resolve_dump_chat(client, raw_input=raw_input, reply_to=reply_to)
@@ -524,25 +679,25 @@ async def setdump_handler(client: Client, message: Message):
 
         await status_msg.edit_text(
             f"<blockquote>"
-            f"✅ <b>DUMP CHANNEL CONFIGURED!</b>\n\n"
-            f"• <b>Title:</b> {html.escape(str(title))}\n"
-            f"• <b>ID:</b> <code>{chat.id}</code>\n"
-            f"• <b>Type:</b> {html.escape(uname)}\n"
-            f"• <b>Bot Permission:</b> {html.escape(perm_info)}\n"
-            f"• <b>Active Mode:</b> Server-to-Server High Speed Relay (Option B)\n\n"
-            f"<i>Video albums will now be uploaded to this channel and copied to your chat instantly with zero local disk usage!</i>"
+            f"╭─ ✅ <b>BUTCHER VAULT ARMED!</b>\n\n"
+            f"├─ 🏷️ <b>Title:</b> {html.escape(str(title))}\n"
+            f"├─ 🆔 <b>ID:</b> <code>{chat.id}</code>\n"
+            f"├─ 📡 <b>Type:</b> {html.escape(uname)}\n"
+            f"├─ 🔐 <b>Permission:</b> {html.escape(perm_info)}\n"
+            f"╰─ ⚡ <b>Active Mode:</b> Server-to-Server High Speed Relay (Option B)\n\n"
+            f"<i>Media Packs will now upload here and relay to your chat instantly!</i>"
             f"</blockquote>"
         )
     except Exception as e:
         logger.error(f"Failed to configure dump channel from '{raw_input}': {e}")
         await status_msg.edit_text(
             f"<blockquote>"
-            f"❌ <b>Could Not Connect to Channel</b>\n\n"
-            f"<b>Reason:</b> <code>{html.escape(str(e))}</code>\n\n"
+            f"╭─ ❌ <b>VAULT CONNECTION FAILED</b>\n\n"
+            f"├─ <b>Reason:</b> <code>{html.escape(str(e))}</code>\n\n"
             f"<b>Troubleshooting:</b>\n"
-            f"1. Make sure you added the Bot to the channel/group as an <b>Administrator</b>.\n"
-            f"2. Ensure the Bot has <b>'Post Messages'</b> permission enabled.\n"
-            f"3. For private channels, you can also forward any message from the channel here and reply <code>/setdump</code>."
+            f"1. Add the Bot to the channel/group as an <b>Administrator</b>.\n"
+            f"2. Enable <b>'Post Messages'</b> permission.\n"
+            f"3. Forward any message from the channel here and reply <code>/vault</code>."
             f"</blockquote>"
         )
 
@@ -553,36 +708,11 @@ async def getdump_handler(client: Client, message: Message):
     if not is_authorized(user_id):
         return
 
-    dump_id = await get_dump_channel()
-    if not dump_id:
-        await message.reply_text(
-            "<blockquote>"
-            "📢 <b>DUMP CHANNEL STATUS</b>\n\n"
-            "• <b>Status:</b> Not configured\n"
-            "• <b>Active Mode:</b> Direct Local Pipeline (Option A)\n\n"
-            "💡 <i>Tip: Send <code>/setdump -100xxxxxxxxxx</code> to enable instant zero-disk server relay!</i>"
-            "</blockquote>"
-        )
-        return
-
-    try:
-        chat = await client.get_chat(dump_id)
-        title = chat.title
-    except Exception:
-        title = "Connected"
-
-    await message.reply_text(
-        f"<blockquote>"
-        f"📢 <b>DUMP CHANNEL STATUS</b>\n\n"
-        f"• <b>Title:</b> {html.escape(str(title))}\n"
-        f"• <b>ID:</b> <code>{html.escape(str(dump_id))}</code>\n"
-        f"• <b>Active Mode:</b> Server-to-Server Instant Relay (Option B)\n\n"
-        f"<i>Send <code>/cleardump</code> anytime to switch back to direct local pipeline.</i>"
-        f"</blockquote>"
-    )
+    text, markup = await render_vault_panel(client)
+    await message.reply_text(text, reply_markup=markup)
 
 
-@Client.on_message(filters.command("cleardump") & filters.private)
+@Client.on_message(filters.command(["cleardump", "unvault"]) & filters.private)
 async def cleardump_handler(client: Client, message: Message):
     user_id = message.from_user.id if getattr(message, "from_user", None) else 0
     if not is_authorized(user_id):
@@ -591,7 +721,7 @@ async def cleardump_handler(client: Client, message: Message):
     await set_dump_channel(None)
     await message.reply_text(
         "<blockquote>"
-        "🗑️ <b>DUMP CHANNEL CLEARED</b>\n\n"
-        "Bot has reverted to <b>Direct Local Pipeline (Option A)</b>."
+        "╭─ 🗑️ <b>BUTCHER VAULT DISCONNECTED</b>\n\n"
+        "╰─ Reverted to <b>Direct Local Pipeline (Option A)</b>."
         "</blockquote>"
     )
